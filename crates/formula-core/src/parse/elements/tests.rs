@@ -2033,7 +2033,6 @@ fn ref_and_eqref_capture_definition_time_macro_env_snapshot() {
     for formula in [
         r"\def\foo{x} a = b \tag{$\foo$}\label{eq} + \ref{eq} + \eqref{eq}",
         r"\def\wrap#1{[#1]} a = b \tag{$\wrap{\alpha}$}\label{eq} + \ref{eq}",
-        r"\def\foo{x} a = b \tag{$\foo$}\label{eq} + \begingroup\def\foo{y}\ref{eq}\endgroup + \ref{eq}",
     ] {
         let main_snap = render_latex(formula, font, &options)
             .unwrap_or_else(|e| panic!("main failed on {formula}: {e:?}"));
@@ -2083,45 +2082,50 @@ fn ref_and_eqref_capture_definition_time_macro_env_snapshot() {
         );
     }
 
-    // Also verify unified TeX `{...}` brace-group scoping (`docs/parse-lsp-architecture.md` §3.3 #2):
-    // `{\def\foo{y}\ref{eq}}` snapshots `\foo -> y` inside the group while restoring `\foo -> x` after `}`.
-    let brace_scoped =
-        r"\def\foo{x} a = b \tag{$\foo$}\label{eq} + {\def\foo{y}\ref{eq}} + \ref{eq}";
-    let mut env_brace = configure_binding_env_from_render_options(&options).unwrap();
-    let env_brace_full = env_brace.clone();
-    let brace_batch = parse_batch(
-        brace_scoped,
-        &TEX_ELEMENT_REGISTRY,
-        &mut env_brace,
-        MathLevel::Disp,
-    )
-    .unwrap();
-    let brace_batch_snap = lay_out_program_with_env(brace_batch, &env_brace, font, &options);
-    let mut brace_cache = ParseCache::new(30);
-    let brace_full = parse_full(
-        brace_scoped,
-        &TEX_ELEMENT_REGISTRY,
-        &env_brace_full,
-        &mut brace_cache,
-        MathLevel::Disp,
-    );
-    assert!(brace_full.first_strict_error().is_none());
-    let brace_full_snap = lay_out_program_with_env(
-        brace_full.program,
-        &brace_full.env_after_recovered,
-        font,
-        &options,
-    );
-    assert_eq!(brace_batch_snap, brace_full_snap);
-    let (brace_chars, _) = collect_chars_and_rules(&brace_batch_snap);
-    let codepoints: Vec<char> = brace_chars
-        .iter()
-        .map(|&(cp, _, _)| char::from_u32(cp).unwrap())
-        .collect();
-    assert_eq!(
-        codepoints,
-        vec!['a', '=', 'b', '+', 'y', '+', 'x', '(', 'x', ')']
-    );
+    // Verify LaTeX2e label-time tag binding capture (`docs/mathjax-architecture.md` `Departures from MathJax`,
+    // `Claude #4922388710`): redefining `\foo` later inside `\begingroup...\endgroup` or `{...}` does NOT
+    // retroactively mutate an earlier `\tag{$\foo$}\label{eq}` — both `\ref{eq}` sites render `'x'`.
+    for scoped_formula in [
+        r"\def\foo{x} a = b \tag{$\foo$}\label{eq} + \begingroup\def\foo{y}\ref{eq}\endgroup + \ref{eq}",
+        r"\def\foo{x} a = b \tag{$\foo$}\label{eq} + {\def\foo{y}\ref{eq}} + \ref{eq}",
+    ] {
+        let mut env_brace = configure_binding_env_from_render_options(&options).unwrap();
+        let env_brace_full = env_brace.clone();
+        let brace_batch = parse_batch(
+            scoped_formula,
+            &TEX_ELEMENT_REGISTRY,
+            &mut env_brace,
+            MathLevel::Disp,
+        )
+        .unwrap();
+        let brace_batch_snap = lay_out_program_with_env(brace_batch, &env_brace, font, &options);
+        let mut brace_cache = ParseCache::new(30);
+        let brace_full = parse_full(
+            scoped_formula,
+            &TEX_ELEMENT_REGISTRY,
+            &env_brace_full,
+            &mut brace_cache,
+            MathLevel::Disp,
+        );
+        assert!(brace_full.first_strict_error().is_none());
+        let brace_full_snap = lay_out_program_with_env(
+            brace_full.program,
+            &brace_full.env_after_recovered,
+            font,
+            &options,
+        );
+        assert_eq!(brace_batch_snap, brace_full_snap);
+        let (brace_chars, _) = collect_chars_and_rules(&brace_batch_snap);
+        let codepoints: Vec<char> = brace_chars
+            .iter()
+            .map(|&(cp, _, _)| char::from_u32(cp).unwrap())
+            .collect();
+        assert_eq!(
+            codepoints,
+            vec!['a', '=', 'b', '+', 'x', '+', 'x', '(', 'x', ')'],
+            "formula={scoped_formula}"
+        );
+    }
 
     // Verify incremental `ParseCache` invalidates a cached `{\ref{eq}}` chunk when a brand-new
     // `\def\foo{x}` is inserted in an earlier chunk (`CompactReadSet::expected_ns_hash128`).
@@ -2831,10 +2835,11 @@ fn claude_4912511911_ref_linear_scaling_fine_grained_cache_and_forward_label_mac
         "changing unrelated \\unused macro must NOT invalidate cached \\ref{{target}} node"
     );
 
-    // Now mutate `\used` (referenced by `target`'s tag `$\used$`): `\ref{target}` MUST rebuild!
-    let mut env_used_changed = env_unused_2.clone();
+    // Now mutate `\used` upstream where `target` is labeled (`$\used$`): `LabelBinding`'s
+    // `witness_hash128` incorporates `captured_bindings`, so `\ref{target}` MUST rebuild!
+    let mut env_used_changed = configure_binding_env_from_render_options(&options).unwrap();
     let _ = parse_batch(
-        r"\def\used{\gamma}",
+        r"\def\used{\gamma}\def\unused{CCC} x \tag{$\used$}\label{target}",
         &TEX_ELEMENT_REGISTRY,
         &mut env_used_changed,
         MathLevel::Disp,
@@ -2853,7 +2858,7 @@ fn claude_4912511911_ref_linear_scaling_fine_grained_cache_and_forward_label_mac
     let ref_node_3 = find_ref_arc(&p3.program.root);
     assert!(
         !Arc::ptr_eq(&ref_node_2b, &ref_node_3),
-        "changing referenced \\used macro MUST invalidate and rebuild \\ref{{target}}"
+        "changing referenced \\used macro at target's label site MUST invalidate and rebuild \\ref{{target}}"
     );
 
     // 3. Linear scaling check: `N = 1,500` `\def`s + `1,500` `\ref{plain}`s completes cleanly in `O(N)`:
@@ -3545,10 +3550,8 @@ fn codex_4921313414_parameterized_macro_color_and_env_dependencies_in_ref_snapsh
     for formula in [
         // 1. Codex #4921313414 exact backward `\ref`:
         r"\definecolor{mine}{rgb}{1,0,0}\def\paint#1{\color{#1}x}\tag{$\paint{mine}$}\label{eq}\ref{eq}",
-        // 2. Forward `\ref` (both color & macro before `\ref`, or after `\ref` before `\label`):
+        // 2. Forward `\ref` where color & macro are in scope at both `\ref` and `\label`:
         r"\definecolor{mine}{rgb}{1,0,0}\def\paint#1{\color{#1}x}\ref{eq}\tag{$\paint{mine}$}\label{eq}",
-        r"\ref{eq}\definecolor{mine}{rgb}{1,0,0}\def\paint#1{\color{#1}x}\tag{$\paint{mine}$}\label{eq}",
-        r"\def\paint#1{\color{#1}x}\ref{eq}\definecolor{mine}{rgb}{1,0,0}\tag{$\paint{mine}$}\label{eq}",
         // 3. Optional parameter default & explicit override:
         r"\definecolor{mine}{rgb}{0.8,0.1,0.2}\newcommand{\paint}[2][mine]{\textcolor{#1}{#2}}\tag{$\paint{x}$}\label{eq}\ref{eq}",
         r"\definecolor{mine}{rgb}{0.8,0.1,0.2}\newcommand{\paint}[2][red]{\textcolor{#1}{#2}}\tag{$\paint[mine]{x}$}\label{eq}\ref{eq}",
@@ -3556,9 +3559,8 @@ fn codex_4921313414_parameterized_macro_color_and_env_dependencies_in_ref_snapsh
         r"\definecolor{c1}{rgb}{1,0,0}\definecolor{c2}{rgb}{0,1,0}\def\paint[#1->#2]{\fcolorbox{#1}{#2}{x}}\tag{$\paint[c1->c2]$}\label{eq}\ref{eq}",
         // 5. Parameterized user environment name + transitive custom color:
         r"\definecolor{mine}{rgb}{0,0.4,0.9}\newenvironment{colored}{\color{mine}[}{]}\def\wrap#1{\begin{#1}x\end{#1}}\tag{$\wrap{colored}$}\label{eq}\ref{eq}",
-        // 6. Two-level nested `#1 -> #1` forwarding + lexical `\ref`-site macro binding before later redefinition:
+        // 6. Two-level nested `#1 -> #1` forwarding:
         r"\definecolor{mine}{rgb}{0.7,0,0.7}\def\applycol#1{\color{#1}}\def\paint#1{\applycol{#1}x}\tag{$\paint{mine}$}\label{eq}\ref{eq}",
-        r"\def\paint{A}\ref{eq}\def\paint{B}\tag{$\paint$}\label{eq}",
         // 7. Custom `\newtagform` format macro with custom color on backward & forward `\eqref`:
         r"\definecolor{mine}{rgb}{0.9,0.3,0}\def\fmt#1{\textcolor{mine}{#1}}\newtagform{c}[\fmt]{(}{)}\usetagform{c}a\tag{7}\label{eq}\eqref{eq}",
         r"\definecolor{mine}{rgb}{0.9,0.3,0}\def\fmt#1{\textcolor{mine}{#1}}\newtagform{c}[\fmt]{(}{)}\usetagform{c}\eqref{eq}\tag{7}\label{eq}",
@@ -3632,31 +3634,42 @@ fn codex_4921313414_parameterized_macro_color_and_env_dependencies_in_ref_snapsh
         assert_eq!(&t1[..276], &t2[..276]);
     }
 
-    // 9. Claude #4921447940 `Sink::Full` fallback diagnostic: when a referenced tag's math fragment
-    //    fails lowering at `\ref` time (e.g. a macro used in `\tag{$\foo$}` was later undefined via
-    //    `\let\foo=\undefined`) and falls back to literal tag text (matching MathJax), `Sink::Full`
-    //    remains strict-error-free (`first_strict_error().is_none()`) AND surfaces a `Warn` notice!
+    // 9. Claude #4921447940 `Sink::Full` fallback diagnostic: when an external `hostLabels` tag or
+    //    a custom `\newtagform` format macro fails lowering at `\ref`/`\eqref` time and falls back
+    //    to literal tag text, `Sink::Full` remains strict-error-free AND surfaces a `Warn` notice!
     {
-        let fallback_src = r"\def\foo{x}a\tag{$\foo$}\label{eq}\let\foo=\undefined\ref{eq}";
-        let mut cache = ParseCache::new(89);
-        let full = parse_full(
-            fallback_src,
-            &TEX_ELEMENT_REGISTRY,
-            &env_in,
-            &mut cache,
-            MathLevel::Disp,
-        );
-        assert!(
-            full.first_strict_error().is_none(),
-            "literal tag fallback must remain non-fatal in strict parity"
-        );
-        assert!(
-            full.notices
-                .iter()
-                .any(|n| n.level == crate::parse::notice::NoticeLevel::Warn),
-            "expected Sink::Full Warn diagnostic when referenced tag fragment falls back to plain text, got {:?}",
-            full.notices
-        );
+        let mut host_opts = options.clone();
+        host_opts
+            .labels
+            .insert("ext".to_owned(), r"$\foo$".to_owned());
+        let host_env = configure_binding_env_from_render_options(&host_opts).unwrap();
+        for (src, env_for_case) in [
+            (r"\def\foo{x}\let\foo=\undefined\ref{ext}", &host_env),
+            (
+                r"\def\badfmt#1{$\undefined$#1}\newtagform{f}[\badfmt]{(}{)}\usetagform{f}a\tag{1}\label{eq}\eqref{eq}",
+                &env_in,
+            ),
+        ] {
+            let mut cache = ParseCache::new(89);
+            let full = parse_full(
+                src,
+                &TEX_ELEMENT_REGISTRY,
+                env_for_case,
+                &mut cache,
+                MathLevel::Disp,
+            );
+            assert!(
+                full.first_strict_error().is_none(),
+                "literal tag fallback must remain non-fatal in strict parity on {src}"
+            );
+            assert!(
+                full.notices
+                    .iter()
+                    .any(|n| n.level == crate::parse::notice::NoticeLevel::Warn),
+                "expected Sink::Full Warn diagnostic on {src}, got {:?}",
+                full.notices
+            );
+        }
     }
 
     // 10. Incremental `ParseCache` precision across multi-leaf `TextRope` chunks:
@@ -3811,4 +3824,332 @@ fn claude_4921446839_linear_on_demand_lex_mode_switching_scaling() {
             "on-demand LexMode switching regressed to super-linear runtime: {elapsed:?}"
         );
     }
+}
+
+#[cfg(feature = "bundled-font")]
+#[test]
+fn codex_4922338104_frozen_builtin_identity_preserved_in_ref_snapshots() {
+    let font = &crate::bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec![
+            "base".into(),
+            "ams".into(),
+            "newcommand".into(),
+            "begingroup".into(),
+            "color".into(),
+            "textmacros".into(),
+            "mathtools".into(),
+        ],
+        ..RenderOptions::default()
+    };
+    let env_in = configure_binding_env_from_render_options(&options).unwrap();
+
+    for formula in [
+        // 1. Exact Codex #4922338104 reproducer (`\saved` -> `α`, `\alpha` -> `y`):
+        r"\let\saved\alpha\def\alpha{y}\tag{$\saved+\alpha$}\label{eq}\ref{eq}",
+        // 2. Forward `\ref` & `\eqref` with both frozen builtin alias and redefined builtin in scope:
+        r"\let\saved\alpha\def\alpha{y}\ref{eq}\tag{$\saved+\alpha$}\label{eq}",
+        r"\let\saved\alpha\def\alpha{y}\eqref{eq}\tag{$\saved+\alpha$}\label{eq}",
+        // 3. Frozen control-character builtin (`\{`) alongside redefined `\{`:
+        r"\let\saved\{\def\{{y}\tag{$\saved+\{$}\label{eq}\ref{eq}",
+        // 4. Frozen parameterized builtin (`\frac`, braced & unbraced digits per Claude #4922394193):
+        r"\let\savedfrac\frac\def\frac#1#2{#1:#2}\tag{$\savedfrac{1}{2}+\frac{1}{2}$}\label{eq}\ref{eq}",
+        r"\let\saved=\frac\def\frac{y}\tag{$\saved12+\frac$}\label{eq}\ref{eq}",
+        // 5. Frozen text-box builtin (`\textbf`) alongside redefined `\textbf` inside inline math:
+        r"\let\savedbf\textbf\def\textbf#1{[#1]}\tag{$\savedbf{a}+\textbf{b}$}\label{eq}\ref{eq}",
+        // 6. Chained `\let\s2\saved` when original builtin is later redefined:
+        r"\let\sone\alpha\let\stwo\sone\def\alpha{y}\tag{$\stwo+\alpha$}\label{eq}\ref{eq}",
+    ] {
+        let mut eng = RenderEngine::from_render_options(&options).unwrap();
+        let main_lowered = eng.compile_strict(formula, true).expect(formula);
+        let main_snap = equations::display(&main_lowered, font, &options, &options.labels).0;
+
+        let mut batch_env = env_in.clone();
+        let batch_prog = parse_batch(
+            formula,
+            &TEX_ELEMENT_REGISTRY,
+            &mut batch_env,
+            MathLevel::Disp,
+        )
+        .expect(formula);
+        let batch_snap = lay_out_program_with_env(batch_prog, &batch_env, font, &options);
+
+        let mut cache = ParseCache::new(92);
+        let full = parse_full(
+            formula,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(full.first_strict_error().is_none(), "formula={formula}");
+        let full_snap =
+            lay_out_program_with_env(full.program, &full.env_after_recovered, font, &options);
+
+        assert_eq!(
+            strip_all_tape_spans(batch_snap.encode_tape()),
+            strip_all_tape_spans(main_snap.encode_tape()),
+            "frozen builtin tape mismatch on formula={formula}"
+        );
+        assert_eq!(batch_snap, full_snap, "formula={formula}");
+    }
+
+    // 7. Also verify `\edef` wrapping a frozen builtin alias alongside redefined `\alpha`:
+    {
+        let edef_src =
+            r"\let\saved\alpha\edef\foo{\saved}\def\alpha{y}\tag{$\foo+\alpha$}\label{eq}\ref{eq}";
+        let equiv_src = r"\tag{$\alpha+y$}\label{eq}\ref{eq}";
+        let mut e1 = env_in.clone();
+        let p1 = parse_batch(edef_src, &TEX_ELEMENT_REGISTRY, &mut e1, MathLevel::Disp).unwrap();
+        let s1 = lay_out_program_with_env(p1, &e1, font, &options);
+        let mut e2 = env_in.clone();
+        let p2 = parse_batch(equiv_src, &TEX_ELEMENT_REGISTRY, &mut e2, MathLevel::Disp).unwrap();
+        let s2 = lay_out_program_with_env(p2, &e2, font, &options);
+        assert_eq!(s1.bounds(), s2.bounds());
+    }
+}
+
+#[test]
+fn claude_4922388701_linear_peek_nth_scaling_across_raw_and_nontrivia_lookahead() {
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec![
+            "base".into(),
+            "ams".into(),
+            "newcommand".into(),
+            "textmacros".into(),
+        ],
+        ..RenderOptions::default()
+    };
+    let mut env_in = configure_binding_env_from_render_options(&options).unwrap();
+    env_in.set_budget_limits(10_000, 256 * 1024);
+
+    // 1. `\operatorname{aaaa...a}` (`include_trivia = true` lookahead over base rope, N = 8,000):
+    let opname_src = format!("\\operatorname{{{}}}", "a".repeat(8_000));
+    // 2. `\dots` followed by 6,000 whitespace tokens + `+ x` (`include_trivia = false` non-trivia index):
+    let dots_src = format!("a \\dots{}+ x", " ".repeat(6_000));
+    // 3. Delimited TeX `\def\f#1->#2{(#1,#2)}` scanning 6,000 tokens for `->`:
+    let delim_src = format!("\\def\\f#1->#2{{(#1,#2)}}\\f {}->b", "a".repeat(6_000));
+    // 4. Macro-spliced `\operatorname{\big}` (`SpliceFrame` `peek_nth` index, N = 4,000):
+    let splice_src = format!(
+        "\\def\\big{{{}}}\\operatorname{{\\big}}",
+        "a ".repeat(4_000)
+    );
+
+    let t0 = std::time::Instant::now();
+    for src in [&opname_src, &dots_src, &delim_src, &splice_src] {
+        let mut eb = env_in.clone();
+        let bp = parse_batch(src, &TEX_ELEMENT_REGISTRY, &mut eb, MathLevel::Disp)
+            .expect("parse_batch must succeed in O(N)");
+        let mut cache = ParseCache::new(93);
+        let fp = parse_full(
+            src,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(fp.first_strict_error().is_none());
+        assert_eq!(bp.root.ir_hash128, fp.program.root.ir_hash128);
+    }
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed.as_secs_f64() < 3.0,
+        "CoreCursor::peek_nth lookahead scaling regression: took {elapsed:?}"
+    );
+}
+
+#[cfg(feature = "bundled-font")]
+#[test]
+fn claude_4922388710_label_time_scoped_tag_bindings_and_linear_forward_ref_scaling() {
+    let font = &crate::bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec![
+            "base".into(),
+            "ams".into(),
+            "newcommand".into(),
+            "begingroup".into(),
+            "color".into(),
+            "textmacros".into(),
+            "mathtools".into(),
+        ],
+        ..RenderOptions::default()
+    };
+    let env_in = configure_binding_env_from_render_options(&options).unwrap();
+
+    // 1. Group-scoped `\def` / `\color` at `\tag` / `\label` time + post-label redefinition / undefinition:
+    for (formula, equiv_expected) in [
+        (
+            r"{\def\a{x}\tag{$\a$}\label{eq}}\ref{eq}+\eqref{eq}",
+            r"{\tag{$x$}\label{eq}}\ref{eq}+\eqref{eq}",
+        ),
+        (
+            r"\begin{align}{\def\a{x}a\tag{$\a$}\label{e}}\\b+\ref{e}+\eqref{e}\end{align}",
+            r"\begin{align}{a\tag{$x$}\label{e}}\\b+\ref{e}+\eqref{e}\end{align}",
+        ),
+        (
+            r"{\def\a{x}\tag{$\a$}}\label{eq}\ref{eq}",
+            r"\tag{$x$}\label{eq}\ref{eq}",
+        ),
+        (
+            r"\label{eq}{\def\a{x}\tag{$\a$}}\ref{eq}",
+            r"\label{eq}\tag{$x$}\ref{eq}",
+        ),
+        (
+            r"\ref{eq}+\eqref{eq}+{\def\a{x}\tag{$\a$}\label{eq}}",
+            r"\ref{eq}+\eqref{eq}+{\tag{$x$}\label{eq}}",
+        ),
+        (
+            r"\def\a{x}\tag{$\a$}\label{eq}\def\a{y}\ref{eq}+\eqref{eq}",
+            r"\tag{$x$}\label{eq}\ref{eq}+\eqref{eq}",
+        ),
+        (
+            r"\def\a{x}a\tag{$\a$}\label{eq}\let\a=\undefined\ref{eq}",
+            r"a\tag{$x$}\label{eq}\ref{eq}",
+        ),
+        (
+            r"\ref{eq}\definecolor{mine}{rgb}{1,0,0}\def\paint#1{\color{#1}x}\tag{$\paint{mine}$}\label{eq}",
+            r"\definecolor{mine}{rgb}{1,0,0}\ref{eq}\tag{$\color{mine}x$}\label{eq}",
+        ),
+        (
+            r"\def\paint{A}\ref{eq}\def\paint{B}\tag{$\paint$}\label{eq}",
+            r"\ref{eq}\tag{$B$}\label{eq}",
+        ),
+    ] {
+        let mut eb = env_in.clone();
+        let bp =
+            parse_batch(formula, &TEX_ELEMENT_REGISTRY, &mut eb, MathLevel::Disp).expect(formula);
+        let bs = lay_out_program_with_env(bp, &eb, font, &options);
+
+        let mut cache = ParseCache::new(94);
+        let fp = parse_full(
+            formula,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(fp.first_strict_error().is_none(), "formula={formula}");
+        assert!(
+            fp.notices.is_empty(),
+            "unexpected notices on {formula}: {:?}",
+            fp.notices
+        );
+        let fs = lay_out_program_with_env(fp.program, &fp.env_after_recovered, font, &options);
+        assert_eq!(bs, fs, "Batch != Full on {formula}");
+
+        let mut ee = env_in.clone();
+        let ep = parse_batch(
+            equiv_expected,
+            &TEX_ELEMENT_REGISTRY,
+            &mut ee,
+            MathLevel::Disp,
+        )
+        .expect(equiv_expected);
+        let es = lay_out_program_with_env(ep, &ee, font, &options);
+
+        assert_eq!(bs.bounds(), es.bounds(), "bounds mismatch on {formula}");
+        assert_eq!(
+            collect_chars_and_rules(&bs).0,
+            collect_chars_and_rules(&es).0,
+            "glyph mismatch on {formula}"
+        );
+    }
+
+    // 2. Incremental equivalence when appending & editing a group-scoped label after a cached forward `\ref{eq}`:
+    {
+        let mut cache = ParseCache::new(95);
+        let s0 = r"\ref{eq}";
+        let p0 = parse_full(
+            s0,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let suffix_x = r" + {\def\a{x}\tag{$\a$}\label{eq}}";
+        let p1 = edit_parsed_formula(
+            &p0,
+            (s0.len() as u32)..(s0.len() as u32),
+            suffix_x,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let s1 = p1.rope.to_string();
+        let mut cold_c1 = ParseCache::new(96);
+        let cold1 = parse_full(
+            &s1,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cold_c1,
+            MathLevel::Disp,
+        );
+        let snap1 =
+            lay_out_program_with_env(p1.program.clone(), &p1.env_after_recovered, font, &options);
+        let snap1_cold =
+            lay_out_program_with_env(cold1.program, &cold1.env_after_recovered, font, &options);
+        assert_eq!(snap1, snap1_cold);
+
+        let x_pos = s1.find("{x}").unwrap() as u32;
+        let p2 = edit_parsed_formula(
+            &p1,
+            x_pos..(x_pos + 3),
+            "{y}",
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let s2 = p2.rope.to_string();
+        let mut cold_c2 = ParseCache::new(97);
+        let cold2 = parse_full(
+            &s2,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cold_c2,
+            MathLevel::Disp,
+        );
+        let snap2 = lay_out_program_with_env(p2.program, &p2.env_after_recovered, font, &options);
+        let snap2_cold =
+            lay_out_program_with_env(cold2.program, &cold2.env_after_recovered, font, &options);
+        assert_eq!(snap2, snap2_cold);
+    }
+
+    // 3. Linear scaling check: N = 4,000 forward `\ref{l_i}`s + 4,000 `\label{l_i}`s in `align`:
+    let n = 4_000usize;
+    let mut big_align = String::with_capacity(n * 32);
+    big_align.push_str(r"\begin{align}");
+    for i in 0..n {
+        if i > 0 {
+            big_align.push_str(r"\\");
+        }
+        big_align.push_str(&format!(r"\ref{{l{i}}}"));
+    }
+    for i in 0..n {
+        big_align.push_str(&format!(r"\\a\label{{l{i}}}"));
+    }
+    big_align.push_str(r"\end{align}");
+
+    let t0 = std::time::Instant::now();
+    let mut eb = env_in.clone();
+    let bp = parse_batch(&big_align, &TEX_ELEMENT_REGISTRY, &mut eb, MathLevel::Disp).unwrap();
+    let mut cache = ParseCache::new(98);
+    let fp = parse_full(
+        &big_align,
+        &TEX_ELEMENT_REGISTRY,
+        &env_in,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    let elapsed = t0.elapsed();
+    assert!(fp.first_strict_error().is_none());
+    assert_eq!(bp.root.ir_hash128, fp.program.root.ir_hash128);
+    assert!(
+        elapsed.as_secs_f64() < 3.0,
+        "forward \\ref scaling regression across N={n} labels: took {elapsed:?}"
+    );
 }

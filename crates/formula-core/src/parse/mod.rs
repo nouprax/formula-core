@@ -23,9 +23,9 @@ use crate::semantic::MathLevel;
 
 #[allow(unused_imports)]
 pub(crate) use core::{
-    BindingEnv, BindingValue, ChunkEnvDelta, ColorBinding, CompactAtomText, CompactReadSet,
-    EnvDeltaMap, EnvEpoch, LabelBinding, LexAtomKind, MacroBodyPiece, ParseCache, RopeChunks,
-    TagFormBinding, TextRope, TextSummary, UserControlSeqDef, UserEnvDef, VirtualAtom,
+    BindingEnv, BindingValue, CapturedTagBindings, ChunkEnvDelta, ColorBinding, CompactAtomText,
+    CompactReadSet, EnvDeltaMap, EnvEpoch, LabelBinding, LexAtomKind, MacroBodyPiece, ParseCache,
+    RopeChunks, TagFormBinding, TextRope, TextSummary, UserControlSeqDef, UserEnvDef, VirtualAtom,
     tokenize_virtual_atoms,
 };
 #[allow(unused_imports)]

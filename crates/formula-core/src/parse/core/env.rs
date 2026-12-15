@@ -273,11 +273,16 @@ pub(crate) struct TagFormBinding {
     pub(crate) witness_hash128: u128,
 }
 
+/// Label-time `(NamespaceId, name, BindingValue)` snapshot captured at `\tag` / `\label` evaluation
+/// time (`Claude #4922388710`: LaTeX `\protected@write` semantics).
+pub(crate) type CapturedTagBindings = Arc<[(NamespaceId, Arc<str>, BindingValue)]>;
+
 /// Exported equation label binding (`\label{eq:foo}` -> formatted number/tag string).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LabelBinding {
     pub(crate) sym: SymbolId,
     pub(crate) tag_text: Arc<str>,
+    pub(crate) captured_bindings: CapturedTagBindings,
     pub(crate) def_id: Option<DefId>,
     pub(crate) witness_hash128: u128,
 }
@@ -567,11 +572,31 @@ impl BindingValue {
             }
             Self::Label(l) => {
                 let next_sym = remap_sym(l.sym);
-                if next_sym == l.sym {
+                let remapped_cap: Option<CapturedTagBindings> = if l.captured_bindings.is_empty() {
+                    None
+                } else {
+                    Some(
+                        l.captured_bindings
+                            .iter()
+                            .map(|(ns, name, val)| {
+                                (
+                                    *ns,
+                                    Arc::clone(name),
+                                    val.remap_all_symbols(old_interner, new_interner),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .into(),
+                    )
+                };
+                if next_sym == l.sym && remapped_cap.is_none() {
                     Self::Label(Arc::clone(l))
                 } else {
                     let mut cloned = (**l).clone();
                     cloned.sym = next_sym;
+                    if let Some(cap) = remapped_cap {
+                        cloned.captured_bindings = cap;
+                    }
                     Self::Label(Arc::new(cloned))
                 }
             }
@@ -1094,7 +1119,17 @@ fn binding_values_fast_eq(a: &BindingValue, b: &BindingValue) -> bool {
         }
         (BindingValue::Label(la), BindingValue::Label(lb)) => {
             Arc::ptr_eq(la, lb)
-                || (la.witness_hash128 == lb.witness_hash128 && la.tag_text == lb.tag_text)
+                || (la.witness_hash128 == lb.witness_hash128
+                    && la.tag_text == lb.tag_text
+                    && (Arc::ptr_eq(&la.captured_bindings, &lb.captured_bindings)
+                        || (la.captured_bindings.len() == lb.captured_bindings.len()
+                            && la
+                                .captured_bindings
+                                .iter()
+                                .zip(lb.captured_bindings.iter())
+                                .all(|((na, ka, va), (nb, kb, vb))| {
+                                    na == nb && ka == kb && binding_values_fast_eq(va, vb)
+                                }))))
         }
         (BindingValue::Color(ca), BindingValue::Color(cb)) => ca.paint == cb.paint,
         (BindingValue::TagForm(ta), BindingValue::TagForm(tb)) => {

@@ -314,10 +314,18 @@ pub(in crate::parse::core) struct CoreCursor<'a> {
     /// Small on-demand unconsumed lookahead window (`Claude #4921446839`); `set_lex_mode` discards
     /// only this lookahead in $O(1)$ rather than re-lexing the entire remaining tail.
     base_lookahead: VecDeque<LexAtom>,
+    /// Monotonic absolute indices (`base_popped + look_idx`) of non-trivia atoms inside
+    /// `base_lookahead` so `peek_nth(k, false)` indexes directly in $O(1)$ (`Claude #4922388701`).
+    base_non_trivia: VecDeque<usize>,
+    /// Total number of atoms popped from the front of `base_lookahead` since the last lookahead reset.
+    base_popped: usize,
     /// Byte offset relative to `scope_base` immediately past the last atom in `base_lookahead`
     /// (or current unconsumed byte offset when `base_lookahead` is empty).
     base_scan_rel: u32,
     splices: Vec<SpliceFrame>,
+    /// Parallel per-frame sorted non-trivia indices (`None` when a `SpliceFrame` contains zero trivia,
+    /// avoiding allocation on the common path while enabling $O(1)$ / $O(\log M)$ non-trivia splice peeks).
+    splice_non_trivia: Vec<Option<Box<[u32]>>>,
     buffer_horizons: Vec<u32>,
     last_rel_end: u32,
     peeked_past_consumed: bool,
@@ -354,9 +362,16 @@ impl<'a> CoreCursor<'a> {
             std::borrow::Cow::Borrowed(s) => SourceBacking::Borrowed(s),
             std::borrow::Cow::Owned(s) => SourceBacking::Owned(s.into_boxed_str()),
         };
-        let (base_lookahead, base_scan_rel) = match pre_scanned {
-            Some(atoms) => (VecDeque::from(atoms), slice_len),
-            None => (VecDeque::with_capacity(8), 0),
+        let (base_lookahead, base_non_trivia, base_scan_rel) = match pre_scanned {
+            Some(atoms) => {
+                let nt: VecDeque<usize> = atoms
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, a)| (!a.kind.is_trivia()).then_some(i))
+                    .collect();
+                (VecDeque::from(atoms), nt, slice_len)
+            }
+            None => (VecDeque::with_capacity(8), VecDeque::with_capacity(8), 0),
         };
         Self {
             rope,
@@ -365,8 +380,11 @@ impl<'a> CoreCursor<'a> {
             scope_end,
             mode,
             base_lookahead,
+            base_non_trivia,
+            base_popped: 0,
             base_scan_rel,
             splices: Vec::new(),
+            splice_non_trivia: Vec::new(),
             buffer_horizons: Vec::new(),
             last_rel_end: 0,
             peeked_past_consumed: false,
@@ -382,14 +400,73 @@ impl<'a> CoreCursor<'a> {
     }
 
     #[inline]
-    fn fill_base_to(&mut self, idx: usize) -> Option<LexAtom> {
+    fn scan_and_push_one_base_atom(&mut self) -> Option<LexAtom> {
         let src = self.source_backing.as_str();
+        let a = AtomScanner::scan_next_in_str(src, self.base_scan_rel, self.mode)?;
+        self.base_scan_rel = a.rel_start.saturating_add(a.len);
+        if !a.kind.is_trivia() {
+            self.base_non_trivia
+                .push_back(self.base_popped + self.base_lookahead.len());
+        }
+        self.base_lookahead.push_back(a);
+        Some(a)
+    }
+
+    #[inline]
+    fn fill_base_to(&mut self, idx: usize) -> Option<LexAtom> {
         while self.base_lookahead.len() <= idx {
-            let a = AtomScanner::scan_next_in_str(src, self.base_scan_rel, self.mode)?;
-            self.base_scan_rel = a.rel_start.saturating_add(a.len);
-            self.base_lookahead.push_back(a);
+            self.scan_and_push_one_base_atom()?;
         }
         self.base_lookahead.get(idx).copied()
+    }
+
+    #[inline]
+    fn fill_base_non_trivia_to(&mut self, nt_idx: usize) -> Option<LexAtom> {
+        while self.base_non_trivia.len() <= nt_idx {
+            self.scan_and_push_one_base_atom()?;
+        }
+        let abs_idx = self.base_non_trivia[nt_idx];
+        self.base_lookahead.get(abs_idx - self.base_popped).copied()
+    }
+
+    #[inline]
+    fn pop_front_base(&mut self) -> Option<LexAtom> {
+        let a = self.base_lookahead.pop_front()?;
+        if !a.kind.is_trivia() {
+            let popped = self.base_non_trivia.pop_front();
+            debug_assert_eq!(popped, Some(self.base_popped));
+        }
+        self.base_popped += 1;
+        Some(a)
+    }
+
+    #[inline]
+    fn clear_base_lookahead(&mut self) {
+        self.base_lookahead.clear();
+        self.base_non_trivia.clear();
+        self.base_popped = 0;
+    }
+
+    #[inline]
+    fn push_splice_raw(&mut self, frame: SpliceFrame) {
+        let has_trivia = frame.atoms[frame.idx..].iter().any(|a| a.kind.is_trivia());
+        let nt = has_trivia.then(|| {
+            frame
+                .atoms
+                .iter()
+                .enumerate()
+                .filter_map(|(i, a)| (!a.kind.is_trivia()).then_some(i as u32))
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        });
+        self.splices.push(frame);
+        self.splice_non_trivia.push(nt);
+    }
+
+    #[inline]
+    fn pop_splice_raw(&mut self) -> Option<SpliceFrame> {
+        let _ = self.splice_non_trivia.pop();
+        self.splices.pop()
     }
 
     #[inline]
@@ -405,7 +482,7 @@ impl<'a> CoreCursor<'a> {
         self.mode = next_mode;
         if let Some(front) = self.base_lookahead.front() {
             self.base_scan_rel = front.rel_start;
-            self.base_lookahead.clear();
+            self.clear_base_lookahead();
         }
     }
 
@@ -619,7 +696,7 @@ impl<'a> CoreCursor<'a> {
             .last()
             .is_some_and(|top| !top.isolated_eof && top.idx >= top.atoms.len())
         {
-            self.splices.pop();
+            self.pop_splice_raw();
         }
     }
 
@@ -632,9 +709,9 @@ impl<'a> CoreCursor<'a> {
             .last()
             .is_some_and(|top| top.isolated_eof && top.idx >= top.atoms.len())
         {
-            let retired = self.splices.pop().unwrap();
+            let retired = self.pop_splice_raw().unwrap();
             if let Some(after) = retired.after_eof_atom {
-                self.splices.push(SpliceFrame::from_virtual_atoms(
+                self.push_splice_raw(SpliceFrame::from_virtual_atoms(
                     Arc::from([after]),
                     retired.call_span,
                     retired.def_id,
@@ -648,19 +725,20 @@ impl<'a> CoreCursor<'a> {
     pub(in crate::parse::core) fn push_splice(&mut self, frame: SpliceFrame) {
         self.prune_exhausted_splices();
         if frame.isolated_eof || !frame.atoms.is_empty() {
-            self.splices.push(frame);
+            self.push_splice_raw(frame);
         }
     }
 
     /// Pops splice frames down to `target` active `isolated_eof` fences and prunes exhausted frames.
     pub(in crate::parse::core) fn unwind_to_isolated_fence_count(&mut self, target: usize) {
         while self.isolated_fence_count() > target {
-            self.splices.pop();
+            self.pop_splice_raw();
         }
         self.prune_exhausted_splices();
     }
 
-    /// Peeks the `k`-th upcoming atom (0-indexed, including trivia if `include_trivia`, else skipping trivia).
+    /// Peeks the `k`-th upcoming atom in $O(1)$ amortized time (`Claude #4922388701`),
+    /// including trivia if `include_trivia`, else indexing directly via `base_non_trivia` / `splice_non_trivia`.
     pub(in crate::parse::core) fn peek_nth(
         &mut self,
         mut k: usize,
@@ -671,18 +749,28 @@ impl<'a> CoreCursor<'a> {
 
         let mut hit_splice = None;
         for (f_idx, frame) in self.splices.iter().enumerate().rev() {
-            for (v_off, va) in frame.atoms[frame.idx..].iter().enumerate() {
-                if !include_trivia && va.kind.is_trivia() {
-                    continue;
-                }
-                if k == 0 {
-                    hit_splice = Some((f_idx, frame.idx + v_off));
+            if include_trivia {
+                let rem = frame.atoms.len().saturating_sub(frame.idx);
+                if k < rem {
+                    hit_splice = Some((f_idx, frame.idx + k));
                     break;
                 }
-                k -= 1;
-            }
-            if hit_splice.is_some() {
-                break;
+                k -= rem;
+            } else if let Some(ref nt) = self.splice_non_trivia[f_idx] {
+                let start_nt = nt.partition_point(|&pos| (pos as usize) < frame.idx);
+                let rem = nt.len().saturating_sub(start_nt);
+                if k < rem {
+                    hit_splice = Some((f_idx, nt[start_nt + k] as usize));
+                    break;
+                }
+                k -= rem;
+            } else {
+                let rem = frame.atoms.len().saturating_sub(frame.idx);
+                if k < rem {
+                    hit_splice = Some((f_idx, frame.idx + k));
+                    break;
+                }
+                k -= rem;
             }
             if frame.isolated_eof {
                 return None;
@@ -700,25 +788,22 @@ impl<'a> CoreCursor<'a> {
             });
         }
 
-        let mut look_idx = 0usize;
-        while let Some(a) = self.fill_base_to(look_idx) {
-            look_idx += 1;
-            if !include_trivia && a.kind.is_trivia() {
-                continue;
-            }
-            if k == 0 {
-                let s = a.rel_start as usize;
-                let e = (a.rel_start + a.len) as usize;
-                return Some(LexAtomView {
-                    kind: a.kind,
-                    text: &self.source_backing.as_str()[s..e],
-                    span: a.span(),
-                    from_splice: false,
-                    frozen_elem: None,
-                    alias_sym: None,
-                });
-            }
-            k -= 1;
+        let found = if include_trivia {
+            self.fill_base_to(k)
+        } else {
+            self.fill_base_non_trivia_to(k)
+        };
+        if let Some(a) = found {
+            let s = a.rel_start as usize;
+            let e = (a.rel_start + a.len) as usize;
+            return Some(LexAtomView {
+                kind: a.kind,
+                text: &self.source_backing.as_str()[s..e],
+                span: a.span(),
+                from_splice: false,
+                frozen_elem: None,
+                alias_sym: None,
+            });
         }
         self.hit_base_eof = true;
         None
@@ -807,8 +892,9 @@ impl<'a> CoreCursor<'a> {
             return Some(ConsumedAtom::Virtual(va));
         }
 
-        if let Some(a) = self.fill_base_to(0) {
-            self.base_lookahead.pop_front();
+        if self.fill_base_to(0).is_some()
+            && let Some(a) = self.pop_front_base()
+        {
             self.last_rel_end = self.last_rel_end.max(a.span().end());
             return Some(ConsumedAtom::Source(a));
         }
@@ -839,7 +925,7 @@ impl<'a> CoreCursor<'a> {
                 } else {
                     sp
                 };
-                self.splices.push(SpliceFrame::from_virtual_atoms(
+                self.push_splice_raw(SpliceFrame::from_virtual_atoms(
                     Arc::from([VirtualAtom::plain(LexAtomKind::DollarMark, "$", rem_sp)]),
                     rem_sp,
                     def_id,
@@ -952,7 +1038,7 @@ impl<'a> CoreCursor<'a> {
                 VirtualAtom::plain(a.kind, piece, sp)
             })
             .collect();
-        self.splices.push(SpliceFrame::from_virtual_atoms(
+        self.push_splice_raw(SpliceFrame::from_virtual_atoms(
             virtuals.into(),
             origin_span,
             def_id,
@@ -1508,9 +1594,9 @@ impl<'a> CoreCursor<'a> {
         let clamped = target_rel.min(self.scope_len());
         while let Some(&a) = self.base_lookahead.front() {
             if a.span().end() <= clamped {
-                self.base_lookahead.pop_front();
+                self.pop_front_base();
             } else if a.rel_start < clamped {
-                self.base_lookahead.clear();
+                self.clear_base_lookahead();
                 self.base_scan_rel = clamped;
                 return;
             } else {

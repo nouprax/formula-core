@@ -16,9 +16,9 @@ use crate::parse::notice::{ErrorId, NoticeLevel, ParseHasher128, RelSpan};
 use crate::parse::symbol::{NamespaceId, SymbolId};
 use crate::parse::tree::LoweredProgram;
 use crate::parse::{
-    BindingEnv, BindingValue, ChunkEnvDelta, CompactReadSet, LabelBinding, LexAtomKind,
-    MacroBodyPiece, TagFormBinding, UserControlSeqDef, UserEnvDef, VirtualAtom, parse_batch,
-    probe_batch_reads_with_guard, tokenize_virtual_atoms,
+    BindingEnv, BindingValue, CapturedTagBindings, ChunkEnvDelta, CompactReadSet, LabelBinding,
+    LexAtomKind, MacroBodyPiece, TagFormBinding, UserControlSeqDef, UserEnvDef, VirtualAtom,
+    parse_batch, probe_batch_reads_with_guard, tokenize_virtual_atoms,
 };
 use crate::semantic::{
     DefPatPart, EncloseSpec, EquationEnvSpec, EquationKindSpec, FontChoice, InferenceSpec,
@@ -54,6 +54,9 @@ const ID_USETAGFORM: ElementId = ElementId(809);
 pub(crate) struct ActiveRowTagState {
     pub(crate) spec: RowTagSpec,
     pub(crate) label_span: Option<RelSpan>,
+    /// Macro, environment, and color bindings captured at `\tag` evaluation time while any
+    /// enclosing local group is still open (`Claude #4922388710`).
+    pub(crate) explicit_tag_bindings: CapturedTagBindings,
 }
 
 /// Formula-root equation & tag accumulator (`host.root_state_mut::<RootEquationState>()`).
@@ -62,6 +65,9 @@ pub(crate) struct RootEquationState {
     /// Formula-level tag state when outside any `\begin..\end` grid row (`a=b \tag{1} \label{eq1}`).
     pub(crate) root_tag: RowTagSpec,
     pub(crate) root_label_span: Option<RelSpan>,
+    /// Macro, environment, and color bindings captured at root `\tag` evaluation time while any
+    /// enclosing local group is still open (`Claude #4922388710`).
+    pub(crate) root_tag_bindings: CapturedTagBindings,
     /// True once any top-level equation environment (`align`, `equation`, `gather`, `multline`,
     /// `eqnarray`, `eqalignno`, `leqalignno`, `subequations`) has finished at root level.
     pub(crate) top_equation: Option<EquationEnvSpec>,
@@ -69,11 +75,9 @@ pub(crate) struct RootEquationState {
     /// True when inside `subequations` (`sub_numbered = true`).
     pub(crate) in_subequations: bool,
     /// True when at least one intra-formula `\label` was assigned an explicit tag containing `\`
-    /// (enabling $O(1)$ lazy patching of any intra-formula forward `\ref`/`\eqref` in `finalize_tex_root_program`).
+    /// or captured bindings (enabling $O(1)$ lazy patching of any intra-formula forward
+    /// `\ref`/`\eqref` in `finalize_tex_root_program`).
     pub(crate) has_macro_bearing_label: bool,
-    /// Lexical `\ref`-site `(node_ptr, label_name, eq_fmt, env_at_ref, ref_span)` snapshots for
-    /// unresolved forward `\ref` / `\eqref` nodes (`Codex #4921313414`, `Claude #4921447940`).
-    pub(crate) forward_ref_sites: Vec<(usize, String, String, BindingEnv, RelSpan)>,
     /// Tag forms encountered during the formula (for `EquationEnvSpec::tag_forms`).
     pub(crate) tag_forms: Vec<TagFormSpec>,
 }
@@ -186,10 +190,38 @@ fn lex_kind_to_cst_token_kind(k: LexAtomKind) -> TokenKind {
     }
 }
 
+fn frozen_element_to_cst_token(fid: ElementId) -> Option<CstToken> {
+    let spec = TEX_ELEMENT_REGISTRY.element_by_id(fid)?;
+    match spec.triggers.first().copied()? {
+        TriggerPattern::ControlSeq(cs) => {
+            let kind = if cs.bytes().all(|b| b.is_ascii_alphabetic()) {
+                TokenKind::ControlWord
+            } else {
+                TokenKind::ControlChar
+            };
+            Some(CstToken::new(kind, &format!("\\@builtin@{cs}")))
+        }
+        TriggerPattern::Char(ch) => {
+            let mut buf = [0u8; 4];
+            Some(CstToken::new(TokenKind::CharTok, ch.encode_utf8(&mut buf)))
+        }
+        TriggerPattern::Environment(_) => None,
+    }
+}
+
+fn virtual_atom_to_cst_token(va: &VirtualAtom) -> CstToken {
+    if let Some(fid) = va.frozen_elem
+        && let Some(tok) = frozen_element_to_cst_token(fid)
+    {
+        return tok;
+    }
+    CstToken::new(lex_kind_to_cst_token_kind(va.kind), va.text.as_str())
+}
+
 fn virtual_atoms_to_cst_tokens(atoms: &[VirtualAtom]) -> Arc<[CstToken]> {
     atoms
         .iter()
-        .map(|va| CstToken::new(lex_kind_to_cst_token_kind(va.kind), va.text.as_str()))
+        .map(virtual_atom_to_cst_token)
         .collect::<Vec<_>>()
         .into()
 }
@@ -199,10 +231,7 @@ fn macro_body_pieces_to_cst_tokens(pieces: &[MacroBodyPiece]) -> Arc<[CstToken]>
     for piece in pieces {
         match piece {
             MacroBodyPiece::Atom(va) => {
-                out.push(CstToken::new(
-                    lex_kind_to_cst_token_kind(va.kind),
-                    va.text.as_str(),
-                ));
+                out.push(virtual_atom_to_cst_token(va));
             }
             MacroBodyPiece::Param(idx) => {
                 out.push(CstToken::new(TokenKind::HashMark, "#"));
@@ -226,22 +255,7 @@ fn convert_user_cs_to_macro_def(def: &UserControlSeqDef) -> Option<MacroDef> {
         return Some(MacroDef::undefined_tombstone());
     }
     if let Some(fid) = def.frozen_element {
-        let spec = TEX_ELEMENT_REGISTRY.element_by_id(fid)?;
-        let tok = match spec.triggers.first().copied()? {
-            TriggerPattern::ControlSeq(cs) => {
-                let kind = if cs.bytes().all(|b| b.is_ascii_alphabetic()) {
-                    TokenKind::ControlWord
-                } else {
-                    TokenKind::ControlChar
-                };
-                CstToken::new(kind, &format!("\\{cs}"))
-            }
-            TriggerPattern::Char(ch) => {
-                let mut buf = [0u8; 4];
-                CstToken::new(TokenKind::CharTok, ch.encode_utf8(&mut buf))
-            }
-            TriggerPattern::Environment(_) => return None,
-        };
+        let tok = frozen_element_to_cst_token(fid)?;
         return Some(MacroDef::simple(0, None, Arc::from([tok])));
     }
 
@@ -391,6 +405,101 @@ fn probe_ref_fragment_reads(
     (reads, err)
 }
 
+fn insert_binding_into_macro_env(
+    out: &mut MacroEnv,
+    ns: NamespaceId,
+    name: &str,
+    val: &BindingValue,
+) {
+    match (ns, val) {
+        (NamespaceId::CONTROL_SEQ, BindingValue::ControlSeq(cs_def)) => {
+            if let Some(mdef) = convert_user_cs_to_macro_def(cs_def) {
+                out.define_macro(name.to_owned(), mdef);
+            }
+        }
+        (NamespaceId::ENVIRONMENT, BindingValue::Environment(edef)) => {
+            out.define_env(name.to_owned(), convert_user_env_to_legacy(edef));
+        }
+        (NamespaceId::COLOR, BindingValue::Color(cb)) => {
+            out.define_color(name.to_owned(), cb.paint);
+        }
+        _ => {}
+    }
+}
+
+fn is_binding_present_in_macro_env(
+    base: &MacroEnv,
+    ns: NamespaceId,
+    name: &str,
+    val: &BindingValue,
+) -> bool {
+    match (ns, val) {
+        (NamespaceId::CONTROL_SEQ, BindingValue::ControlSeq(_)) => {
+            base.lookup_macro(name).is_some()
+        }
+        (NamespaceId::ENVIRONMENT, BindingValue::Environment(_)) => base.lookup_env(name).is_some(),
+        (NamespaceId::COLOR, BindingValue::Color(_)) => base.lookup_color(name).is_some(),
+        _ => true,
+    }
+}
+
+fn macro_env_from_captured_bindings(
+    captured: &[(NamespaceId, Arc<str>, BindingValue)],
+) -> MacroEnv {
+    let mut out = MacroEnv::new();
+    for (ns, name, val) in captured {
+        insert_binding_into_macro_env(&mut out, *ns, name, val);
+    }
+    out
+}
+
+fn fill_missing_from_captured_bindings(
+    base: &MacroEnv,
+    captured: &[(NamespaceId, Arc<str>, BindingValue)],
+) -> Option<MacroEnv> {
+    if !captured
+        .iter()
+        .any(|(ns, name, val)| !is_binding_present_in_macro_env(base, *ns, name, val))
+    {
+        return None;
+    }
+    let mut out = base.clone();
+    for (ns, name, val) in captured {
+        if !is_binding_present_in_macro_env(base, *ns, name, val) {
+            insert_binding_into_macro_env(&mut out, *ns, name, val);
+        }
+    }
+    Some(out)
+}
+
+/// Captures the active macro, environment, and color bindings referenced by `tag_slice` at the
+/// `\tag` evaluation site (while any enclosing local `{...}` / `\begingroup...\endgroup` / cell
+/// group is still open, matching LaTeX2e `ltxref.dtx` `\protected@write` label-time semantics)
+/// and records fine-grained probes in `host`'s `CompactReadSet` (`Claude #4922388710`).
+fn capture_tag_bindings_recording_reads(
+    host: &mut Host<'_, '_>,
+    tag_slice: &str,
+) -> CapturedTagBindings {
+    if !tag_slice.contains('\\') || host.root_state::<InRefDepProbe>().is_some_and(|g| g.0) {
+        return Arc::from([]);
+    }
+    let (reads, _) = probe_ref_fragment_reads(host.env_ref(), tag_slice, "");
+    let mut captured = Vec::new();
+    for (ns, name) in reads.iter_probes() {
+        if !matches!(
+            ns,
+            NamespaceId::CONTROL_SEQ | NamespaceId::ENVIRONMENT | NamespaceId::COLOR
+        ) {
+            continue;
+        }
+        let sym = host.intern_symbol(name);
+        if let Some(val) = host.probe_symbol(ns, sym) {
+            captured.push((ns, Arc::from(name), val));
+        }
+    }
+    captured.into()
+}
+
 /// Demand-driven $O(1)$ extraction of ONLY the macros, environments, and colors actually probed by
 /// the kernel when evaluating `(tag_slice, fmt_slice)`, recording fine-grained symbol probes in the
 /// live `Host`'s `CompactReadSet` (`Claude #4912511911`, `Codex #4921313414`, `Claude #4921447940`).
@@ -420,86 +529,18 @@ fn extract_referenced_macro_env_recording_reads(
     let (reads, err) = probe_ref_fragment_reads(host.env_ref(), tag_slice, fmt_slice);
     let mut out = MacroEnv::new();
     for (ns, name) in reads.iter_probes() {
-        match ns {
-            NamespaceId::CONTROL_SEQ => {
-                let sym = host.intern_symbol(name);
-                if let Some(BindingValue::ControlSeq(cs_def)) = host.probe_symbol(ns, sym)
-                    && let Some(mdef) = convert_user_cs_to_macro_def(&cs_def)
-                {
-                    out.define_macro(name.to_owned(), mdef);
-                }
-            }
-            NamespaceId::ENVIRONMENT => {
-                let sym = host.intern_symbol(name);
-                if let Some(BindingValue::Environment(edef)) = host.probe_symbol(ns, sym) {
-                    out.define_env(name.to_owned(), convert_user_env_to_legacy(&edef));
-                }
-            }
-            NamespaceId::COLOR => {
-                let sym = host.intern_symbol(name);
-                if let Some(BindingValue::Color(cb)) = host.probe_symbol(ns, sym) {
-                    out.define_color(name.to_owned(), cb.paint);
-                }
-            }
-            _ => {}
+        if !matches!(
+            ns,
+            NamespaceId::CONTROL_SEQ | NamespaceId::ENVIRONMENT | NamespaceId::COLOR
+        ) {
+            continue;
+        }
+        let sym = host.intern_symbol(name);
+        if let Some(val) = host.probe_symbol(ns, sym) {
+            insert_binding_into_macro_env(&mut out, ns, name, &val);
         }
     }
     (out, err)
-}
-
-fn fill_missing_referenced_macro_env_from_env(
-    base: &MacroEnv,
-    env: &BindingEnv,
-    tag_slice: &str,
-    fmt_slice: &str,
-) -> Option<MacroEnv> {
-    if !tag_slice.contains('\\') && !fmt_slice.contains('\\') {
-        return None;
-    }
-    let (reads, _) = probe_ref_fragment_reads(env, tag_slice, fmt_slice);
-    let mut out = base.clone();
-    let mut changed = false;
-
-    for (ns, name) in reads.iter_probes() {
-        match ns {
-            NamespaceId::CONTROL_SEQ => {
-                if base.lookup_macro(name).is_some() {
-                    continue;
-                }
-                if let Some(sym) = env.lookup_symbol(name)
-                    && let Some(BindingValue::ControlSeq(cs_def)) = env.peek_unrecorded(ns, sym)
-                    && let Some(mdef) = convert_user_cs_to_macro_def(cs_def)
-                {
-                    out.define_macro(name.to_owned(), mdef);
-                    changed = true;
-                }
-            }
-            NamespaceId::ENVIRONMENT => {
-                if base.lookup_env(name).is_some() {
-                    continue;
-                }
-                if let Some(sym) = env.lookup_symbol(name)
-                    && let Some(BindingValue::Environment(edef)) = env.peek_unrecorded(ns, sym)
-                {
-                    out.define_env(name.to_owned(), convert_user_env_to_legacy(edef));
-                    changed = true;
-                }
-            }
-            NamespaceId::COLOR => {
-                if base.lookup_color(name).is_some() {
-                    continue;
-                }
-                if let Some(sym) = env.lookup_symbol(name)
-                    && let Some(BindingValue::Color(cb)) = env.peek_unrecorded(ns, sym)
-                {
-                    out.define_color(name.to_owned(), cb.paint);
-                    changed = true;
-                }
-            }
-            _ => {}
-        }
-    }
-    changed.then_some(out)
 }
 
 pub(crate) fn default_tag_form_spec() -> TagFormSpec {
@@ -567,12 +608,25 @@ pub(crate) fn make_tag_form_binding_from_env(
     make_tag_form_binding_with_items(sym, open, open_item, close, close_item, inner_cmd)
 }
 
-pub(crate) fn make_label_binding(sym: SymbolId, tag_text: &str) -> LabelBinding {
+pub(crate) fn make_label_binding(
+    sym: SymbolId,
+    tag_text: &str,
+    captured_bindings: CapturedTagBindings,
+) -> LabelBinding {
     let mut h = ParseHasher128::new(0x4C41_4245_4C5F_4244);
     h.write_bytes(tag_text.as_bytes());
+    h.write_u8(0xFF);
+    h.write_u32(captured_bindings.len() as u32);
+    for (ns, name, val) in captured_bindings.iter() {
+        h.write_u8(ns.0);
+        h.write_bytes(name.as_bytes());
+        h.write_u8(0xFE);
+        h.write_u128(val.witness_hash128());
+    }
     LabelBinding {
         sym,
         tag_text: Arc::from(tag_text),
+        captured_bindings,
         def_id: None,
         witness_hash128: h.finish(),
     }
@@ -664,6 +718,7 @@ pub(crate) fn register_equation_label(
     host: &mut Host<'_, '_>,
     label_name: &str,
     tag_text: &str,
+    captured_bindings: CapturedTagBindings,
     span: RelSpan,
 ) -> bool {
     let ignore_dup = host
@@ -685,11 +740,11 @@ pub(crate) fn register_equation_label(
         );
         return false;
     }
-    if tag_text.contains('\\') {
+    if tag_text.contains('\\') || !captured_bindings.is_empty() {
         host.root_state_mut::<RootEquationState>()
             .has_macro_bearing_label = true;
     }
-    let lb = make_label_binding(sym, tag_text);
+    let lb = make_label_binding(sym, tag_text, captured_bindings);
     host.define_symbol(BindingDecl {
         namespace: NamespaceId::LABEL,
         symbol: sym,
@@ -706,14 +761,15 @@ fn update_existing_label_tag_text(
     host: &mut Host<'_, '_>,
     label_name: &str,
     tag_text: &str,
+    captured_bindings: CapturedTagBindings,
     span: RelSpan,
 ) {
-    if tag_text.contains('\\') {
+    if tag_text.contains('\\') || !captured_bindings.is_empty() {
         host.root_state_mut::<RootEquationState>()
             .has_macro_bearing_label = true;
     }
     let sym = host.intern_symbol(label_name);
-    let lb = make_label_binding(sym, tag_text);
+    let lb = make_label_binding(sym, tag_text, captured_bindings);
     host.define_symbol(BindingDecl {
         namespace: NamespaceId::LABEL,
         symbol: sym,
@@ -751,16 +807,22 @@ async fn eval_label(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semant
 
     let grid_row_info = if in_grid_row {
         host.row_state_mut::<ActiveRowTagState>().map(|r| {
+            let captured = if r.spec.explicit_tag.is_some() {
+                Arc::clone(&r.explicit_tag_bindings)
+            } else {
+                Arc::from([])
+            };
             (
                 r.spec.label.is_some(),
                 r.spec.explicit_tag.as_ref().map(|(t, _, _)| t.clone()),
+                captured,
             )
         })
     } else {
         None
     };
 
-    if let Some((already, explicit_txt)) = grid_row_info {
+    if let Some((already, explicit_txt, captured)) = grid_row_info {
         if !lbl_trimmed.is_empty() && already {
             let off = host.last_rel_end();
             host.emit_strict_error(
@@ -774,7 +836,7 @@ async fn eval_label(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semant
         }
         if !lbl_trimmed.is_empty() {
             let tag_str = explicit_txt.as_deref().unwrap_or("1");
-            if !register_equation_label(host, &lbl_trimmed, tag_str, tot_sp) {
+            if !register_equation_label(host, &lbl_trimmed, tag_str, captured, tot_sp) {
                 host.close_node(marker, None);
                 return None;
             }
@@ -784,12 +846,18 @@ async fn eval_label(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semant
             }
         }
     } else if !lbl_trimmed.is_empty() {
-        let (already, explicit_txt) =
+        let (already, explicit_txt, captured) =
             host.root_state::<RootEquationState>()
-                .map_or((false, None), |st| {
+                .map_or((false, None, Arc::from([])), |st| {
+                    let cap = if st.root_tag.explicit_tag.is_some() {
+                        Arc::clone(&st.root_tag_bindings)
+                    } else {
+                        Arc::from([])
+                    };
                     (
                         st.root_tag.label.is_some(),
                         st.root_tag.explicit_tag.as_ref().map(|(t, _, _)| t.clone()),
+                        cap,
                     )
                 });
         if already {
@@ -804,7 +872,7 @@ async fn eval_label(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semant
             return None;
         }
         let tag_str = explicit_txt.as_deref().unwrap_or("1");
-        if !register_equation_label(host, &lbl_trimmed, tag_str, tot_sp) {
+        if !register_equation_label(host, &lbl_trimmed, tag_str, captured, tot_sp) {
             host.close_node(marker, None);
             return None;
         }
@@ -835,29 +903,49 @@ async fn eval_ref(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
     // Record symbol reference in `NamespaceId::LABEL` for LSP go-to-def / find-references & cache `CompactReadSet`:
     let sym = host.intern_symbol(&lbl_raw);
     let lbl_lookup = host.resolve_symbol(NamespaceId::LABEL, sym, lbl_sp);
-    let known_tag: Option<String> = match lbl_lookup.value {
-        Some(BindingValue::Label(lb)) => Some(lb.tag_text.to_string()),
-        _ => host
-            .config_options()
-            .get("hostLabels")
-            .and_then(OptValue::as_map)
-            .and_then(|m| m.get(lbl_raw.as_str()))
-            .and_then(OptValue::as_str)
-            .map(str::to_owned),
-    };
-
     let eq_form = if is_eqref {
         Some(Box::new(resolve_active_eqref_form(host, tot_sp)))
     } else {
         None
     };
-
     let fmt_owned = eq_form
         .as_ref()
         .map_or_else(String::new, |f| f.format.clone());
-    let tag_slice = known_tag.as_deref().unwrap_or("");
-    let (env_snapshot, fallback_err) =
-        extract_referenced_macro_env_recording_reads(host, tag_slice, &fmt_owned);
+
+    let (env_snapshot, fallback_err) = match lbl_lookup.value {
+        Some(BindingValue::Label(lb)) => {
+            if !fmt_owned.trim().is_empty() {
+                let (mut env_out, err) =
+                    extract_referenced_macro_env_recording_reads(host, "", &fmt_owned);
+                for (ns, name, val) in lb.captured_bindings.iter() {
+                    insert_binding_into_macro_env(&mut env_out, *ns, name, val);
+                }
+                (env_out, err)
+            } else {
+                (
+                    macro_env_from_captured_bindings(&lb.captured_bindings),
+                    None,
+                )
+            }
+        }
+        _ => {
+            let host_tag = host
+                .config_options()
+                .get("hostLabels")
+                .and_then(OptValue::as_map)
+                .and_then(|m| m.get(lbl_raw.as_str()))
+                .and_then(OptValue::as_str)
+                .map(str::to_owned);
+            if let Some(host_tag_str) = host_tag {
+                extract_referenced_macro_env_recording_reads(host, &host_tag_str, &fmt_owned)
+            } else if !fmt_owned.trim().is_empty() {
+                extract_referenced_macro_env_recording_reads(host, "", &fmt_owned)
+            } else {
+                (MacroEnv::new(), None)
+            }
+        }
+    };
+
     if let Some((err_id, err_msg, _)) = fallback_err {
         host.emit_recovery_notice(
             err_id,
@@ -867,7 +955,6 @@ async fn eval_ref(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
             &[],
         );
     }
-    let lbl_for_fwd = known_tag.is_none().then(|| lbl_raw.clone());
     let node = Arc::new(SemanticNode::new(
         tot_sp.len,
         SemanticKind::Ref {
@@ -876,18 +963,6 @@ async fn eval_ref(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
             env_snapshot,
         },
     ));
-    if let Some(fwd_lbl) = lbl_for_fwd {
-        let env_at_ref = host.env_ref().clone();
-        host.root_state_mut::<RootEquationState>()
-            .forward_ref_sites
-            .push((
-                Arc::as_ptr(&node) as usize,
-                fwd_lbl,
-                fmt_owned,
-                env_at_ref,
-                tot_sp,
-            ));
-    }
     host.close_node(marker, Some(&node));
     Some(SemanticItem {
         rel_src_start: tot_sp.rel_start,
@@ -936,23 +1011,29 @@ async fn eval_tag(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
     };
     tag_item.rel_src_start = 0;
     tag_item.src_len = 0;
+    let captured = capture_tag_bindings_recording_reads(host, &tag_plain);
 
     let in_grid_row = host
         .enclosing_group_state::<EquationNestGuard>()
         .is_some_and(|g| g.owns_row_tags);
 
+    if in_grid_row
+        && host
+            .row_state::<ActiveRowTagState>()
+            .is_some_and(|r| r.spec.explicit_tag.is_some())
+    {
+        let off = host.last_rel_end();
+        host.emit_strict_error(
+            ErrorId::MULTIPLE_COMMAND,
+            format!("Multiple {cs_display}"),
+            tot_sp,
+            off,
+        );
+        host.close_node(marker, None);
+        return None;
+    }
+
     if in_grid_row && let Some(row_st) = host.row_state_mut::<ActiveRowTagState>() {
-        if row_st.spec.explicit_tag.is_some() {
-            let off = host.last_rel_end();
-            host.emit_strict_error(
-                ErrorId::MULTIPLE_COMMAND,
-                format!("Multiple {cs_display}"),
-                tot_sp,
-                off,
-            );
-            host.close_node(marker, None);
-            return None;
-        }
         let existing_lbl = row_st
             .spec
             .label
@@ -960,8 +1041,9 @@ async fn eval_tag(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
             .map(|l| (l, row_st.label_span.unwrap_or(tot_sp)));
         row_st.spec.explicit_tag = Some((tag_plain.clone(), tag_item, starred));
         row_st.spec.no_tag = false;
+        row_st.explicit_tag_bindings = Arc::clone(&captured);
         if let Some((lbl, lbl_span)) = existing_lbl {
-            update_existing_label_tag_text(host, &lbl, &tag_plain, lbl_span);
+            update_existing_label_tag_text(host, &lbl, &tag_plain, captured, lbl_span);
         }
     } else {
         let (dup, existing_lbl) =
@@ -986,11 +1068,14 @@ async fn eval_tag(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
             host.close_node(marker, None);
             return None;
         }
-        let rt = &mut host.root_state_mut::<RootEquationState>().root_tag;
-        rt.explicit_tag = Some((tag_plain.clone(), tag_item, starred));
-        rt.no_tag = false;
+        {
+            let root_st = host.root_state_mut::<RootEquationState>();
+            root_st.root_tag.explicit_tag = Some((tag_plain.clone(), tag_item, starred));
+            root_st.root_tag.no_tag = false;
+            root_st.root_tag_bindings = Arc::clone(&captured);
+        }
         if let Some((lbl, lbl_span)) = existing_lbl {
-            update_existing_label_tag_text(host, &lbl, &tag_plain, lbl_span);
+            update_existing_label_tag_text(host, &lbl, &tag_plain, captured, lbl_span);
         }
     }
 
@@ -1028,10 +1113,12 @@ fn eval_notag(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<SemanticItem
     if in_grid_row && let Some(row_st) = host.row_state_mut::<ActiveRowTagState>() {
         row_st.spec.explicit_tag = None;
         row_st.spec.no_tag = true;
+        row_st.explicit_tag_bindings = Arc::from([]);
     } else {
-        let rt = &mut host.root_state_mut::<RootEquationState>().root_tag;
-        rt.explicit_tag = None;
-        rt.no_tag = true;
+        let root_st = host.root_state_mut::<RootEquationState>();
+        root_st.root_tag.explicit_tag = None;
+        root_st.root_tag.no_tag = true;
+        root_st.root_tag_bindings = Arc::from([]);
     }
 
     host.close_node(marker, None);
@@ -1251,25 +1338,7 @@ async fn eval_usetagform(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<S
 // 5. Unified Root `LoweredProgram` Finalizer (`GrammarHooks::finalize_root_program`)
 // ============================================================================
 
-struct ForwardRefPatchCtx<'a> {
-    label_env: &'a BindingEnv,
-    forward_ref_sites: &'a [(usize, String, String, BindingEnv, RelSpan)],
-}
-
-impl<'a> ForwardRefPatchCtx<'a> {
-    fn lexical_env_for(&self, node: &Arc<SemanticNode>) -> &'a BindingEnv {
-        let key = Arc::as_ptr(node) as usize;
-        self.forward_ref_sites
-            .iter()
-            .find(|(ptr, ..)| *ptr == key)
-            .map_or(self.label_env, |(_, _, _, env_at_ref, _)| env_at_ref)
-    }
-}
-
-fn patch_forward_ref_item(
-    env: &ForwardRefPatchCtx<'_>,
-    item: &SemanticItem,
-) -> Option<SemanticItem> {
+fn patch_forward_ref_item(env: &BindingEnv, item: &SemanticItem) -> Option<SemanticItem> {
     patch_forward_ref_node(env, &item.node).map(|node| SemanticItem {
         rel_src_start: item.rel_src_start,
         src_len: item.src_len,
@@ -1277,10 +1346,7 @@ fn patch_forward_ref_item(
     })
 }
 
-fn patch_forward_ref_slice(
-    env: &ForwardRefPatchCtx<'_>,
-    items: &[SemanticItem],
-) -> Option<Vec<SemanticItem>> {
+fn patch_forward_ref_slice(env: &BindingEnv, items: &[SemanticItem]) -> Option<Vec<SemanticItem>> {
     let mut out: Option<Vec<SemanticItem>> = None;
     for (i, it) in items.iter().enumerate() {
         if let Some(patched) = patch_forward_ref_item(env, it) {
@@ -1293,10 +1359,7 @@ fn patch_forward_ref_slice(
     out
 }
 
-fn patch_forward_ref_tag_form(
-    env: &ForwardRefPatchCtx<'_>,
-    tf: &TagFormSpec,
-) -> Option<Box<TagFormSpec>> {
+fn patch_forward_ref_tag_form(env: &BindingEnv, tf: &TagFormSpec) -> Option<Box<TagFormSpec>> {
     let pl = patch_forward_ref_item(env, &tf.left);
     let pr = patch_forward_ref_item(env, &tf.right);
     if pl.is_none() && pr.is_none() {
@@ -1311,7 +1374,7 @@ fn patch_forward_ref_tag_form(
     }))
 }
 
-fn patch_forward_ref_row_tags(env: &ForwardRefPatchCtx<'_>, tags: &mut [RowTagSpec]) {
+fn patch_forward_ref_row_tags(env: &BindingEnv, tags: &mut [RowTagSpec]) {
     for t in tags.iter_mut() {
         if let Some((_, ref mut tag_it, _)) = t.explicit_tag
             && let Some(patched) = patch_forward_ref_item(env, tag_it)
@@ -1321,10 +1384,7 @@ fn patch_forward_ref_row_tags(env: &ForwardRefPatchCtx<'_>, tags: &mut [RowTagSp
     }
 }
 
-fn patch_forward_ref_table(
-    env: &ForwardRefPatchCtx<'_>,
-    spec: &TableSpec,
-) -> Option<Box<TableSpec>> {
+fn patch_forward_ref_table(env: &BindingEnv, spec: &TableSpec) -> Option<Box<TableSpec>> {
     let mut changed = false;
     let mut new_rows = Vec::with_capacity(spec.rows.len());
     for row in spec.rows.iter() {
@@ -1396,11 +1456,8 @@ fn patch_forward_ref_table(
 }
 
 /// Exhaustive, compiler-enforced (zero `_ =>` wildcard) forward-reference macro patcher across
-/// every `SemanticKind` variant (`Codex #4915096262`, `Claude #4915281240`).
-fn patch_forward_ref_node(
-    env: &ForwardRefPatchCtx<'_>,
-    node: &Arc<SemanticNode>,
-) -> Option<Arc<SemanticNode>> {
+/// every `SemanticKind` variant (`Codex #4915096262`, `Claude #4915281240`, `Claude #4922388710`).
+fn patch_forward_ref_node(env: &BindingEnv, node: &Arc<SemanticNode>) -> Option<Arc<SemanticNode>> {
     match &node.kind {
         SemanticKind::Ref {
             label,
@@ -1410,19 +1467,11 @@ fn patch_forward_ref_node(
             let patched_form = eq_form
                 .as_deref()
                 .and_then(|tf| patch_forward_ref_tag_form(env, tf));
-            let fmt_slice = eq_form.as_ref().map_or("", |f| f.format.as_str());
-            let patched_env = if let Some(sym) = env.label_env.lookup_symbol(label)
-                && let Some(BindingValue::Label(lb)) =
-                    env.label_env.peek_unrecorded(NamespaceId::LABEL, sym)
-                && (lb.tag_text.contains('\\') || fmt_slice.contains('\\'))
+            let patched_env = if let Some(sym) = env.lookup_symbol(label)
+                && let Some(BindingValue::Label(lb)) = env.peek_unrecorded(NamespaceId::LABEL, sym)
+                && !lb.captured_bindings.is_empty()
             {
-                let lexical_env = env.lexical_env_for(node);
-                fill_missing_referenced_macro_env_from_env(
-                    env_snapshot,
-                    lexical_env,
-                    &lb.tag_text,
-                    fmt_slice,
-                )
+                fill_missing_from_captured_bindings(env_snapshot, &lb.captured_bindings)
             } else {
                 None
             };
@@ -1974,7 +2023,7 @@ pub(crate) fn finalize_tex_root_program(
     root_byte_len: u32,
     root_items: &[SemanticItem],
 ) -> LoweredProgram {
-    let tagging = resolve_active_tag_form_spec_from_env(host.env_ref());
+    let mut tagging = resolve_active_tag_form_spec_from_env(host.env_ref());
     let is_disp = host.entry_math_level() == MathLevel::Disp;
     let auto_all =
         is_disp && host.config_options().get("tags").and_then(OptValue::as_str) == Some("all");
@@ -2003,46 +2052,12 @@ pub(crate) fn finalize_tex_root_program(
         );
     }
 
-    let emit_forward_ref_fallback_warnings =
-        |host_mut: &mut Host<'_, '_>,
-         fwd_sites: &[(usize, String, String, BindingEnv, RelSpan)]| {
-            let mut pending = Vec::new();
-            {
-                let label_env = host_mut.env_ref();
-                for (_, lbl, fmt_s, ref_env, ref_sp) in fwd_sites {
-                    if let Some(sym) = label_env.lookup_symbol(lbl)
-                        && let Some(BindingValue::Label(lb)) =
-                            label_env.peek_unrecorded(NamespaceId::LABEL, sym)
-                        && (lb.tag_text.contains('\\') || fmt_s.contains('\\'))
-                        && let (_, Some((err_id, err_msg, _))) =
-                            probe_ref_fragment_reads(ref_env, &lb.tag_text, fmt_s)
-                    {
-                        pending.push((err_id, err_msg, *ref_sp));
-                    }
-                }
-            }
-            for (err_id, err_msg, ref_sp) in pending {
-                host_mut.emit_recovery_notice(
-                    err_id,
-                    NoticeLevel::Warn,
-                    format!("Referenced tag fallback to literal text: {err_msg}"),
-                    ref_sp,
-                    &[],
-                );
-            }
-        };
-
     let build_root_node = |host_ref: &Host<'_, '_>,
-                           fwd_sites: &[(usize, String, String, BindingEnv, RelSpan)],
                            items: &[SemanticItem],
                            has_macro_lbl: bool|
      -> Arc<SemanticNode> {
         let final_vec = if has_macro_lbl {
-            let patch_ctx = ForwardRefPatchCtx {
-                label_env: host_ref.env_ref(),
-                forward_ref_sites: fwd_sites,
-            };
-            patch_forward_ref_slice(&patch_ctx, items).unwrap_or_else(|| items.to_vec())
+            patch_forward_ref_slice(host_ref.env_ref(), items).unwrap_or_else(|| items.to_vec())
         } else {
             items.to_vec()
         };
@@ -2051,29 +2066,27 @@ pub(crate) fn finalize_tex_root_program(
 
     // 2. If a top-level equation environment (`align`, `equation`, `gather`, `multline`, `eqnarray`, ...) ran:
     if let Some(mut eq_spec) = root_eq_st.top_equation.take() {
-        let need_fwd_patch =
-            root_eq_st.has_macro_bearing_label && !root_eq_st.forward_ref_sites.is_empty();
+        let need_fwd_patch = root_eq_st.has_macro_bearing_label;
         if need_fwd_patch {
-            emit_forward_ref_fallback_warnings(host, &root_eq_st.forward_ref_sites);
-            let patch_ctx = ForwardRefPatchCtx {
-                label_env: host.env_ref(),
-                forward_ref_sites: &root_eq_st.forward_ref_sites,
-            };
+            let env_ref = host.env_ref();
             if let Some(ref tbl) = eq_spec.table
-                && let Some(patched_tbl) = patch_forward_ref_table(&patch_ctx, tbl)
+                && let Some(patched_tbl) = patch_forward_ref_table(env_ref, tbl)
             {
                 eq_spec.table = Some(patched_tbl);
             }
-            patch_forward_ref_row_tags(&patch_ctx, &mut eq_spec.tags);
+            patch_forward_ref_row_tags(env_ref, &mut eq_spec.tags);
+            for tf in eq_spec.tag_forms.iter_mut() {
+                if let Some(patched_tf) = patch_forward_ref_tag_form(env_ref, tf) {
+                    *tf = *patched_tf;
+                }
+            }
+            if let Some(patched_tf) = patch_forward_ref_tag_form(env_ref, &tagging.form) {
+                tagging.form = *patched_tf;
+            }
         }
         let consumes_eq_counter =
             eq_spec.numbered || (auto_all && eq_spec.kind == EquationKindSpec::Display);
-        let root = build_root_node(
-            host,
-            &root_eq_st.forward_ref_sites,
-            root_items,
-            need_fwd_patch,
-        );
+        let root = build_root_node(host, root_items, need_fwd_patch);
         return LoweredProgram {
             root,
             equation: Some(eq_spec),
@@ -2088,23 +2101,27 @@ pub(crate) fn finalize_tex_root_program(
     if let Some(ref lbl) = rt.label
         && let Some((ref explicit_txt, _, _)) = rt.explicit_tag
     {
-        if explicit_txt.contains('\\') {
+        if explicit_txt.contains('\\') || !root_eq_st.root_tag_bindings.is_empty() {
             root_eq_st.has_macro_bearing_label = true;
         }
         let sp = root_eq_st
             .root_label_span
             .unwrap_or(RelSpan::new(0, root_byte_len));
-        update_existing_label_tag_text(host, lbl, explicit_txt, sp);
+        update_existing_label_tag_text(
+            host,
+            lbl,
+            explicit_txt,
+            Arc::clone(&root_eq_st.root_tag_bindings),
+            sp,
+        );
     }
-    let need_fwd_patch =
-        root_eq_st.has_macro_bearing_label && !root_eq_st.forward_ref_sites.is_empty();
+    let need_fwd_patch = root_eq_st.has_macro_bearing_label;
     if need_fwd_patch {
-        emit_forward_ref_fallback_warnings(host, &root_eq_st.forward_ref_sites);
-        let patch_ctx = ForwardRefPatchCtx {
-            label_env: host.env_ref(),
-            forward_ref_sites: &root_eq_st.forward_ref_sites,
-        };
-        patch_forward_ref_row_tags(&patch_ctx, std::slice::from_mut(&mut rt));
+        let env_ref = host.env_ref();
+        patch_forward_ref_row_tags(env_ref, std::slice::from_mut(&mut rt));
+        if let Some(patched_tf) = patch_forward_ref_tag_form(env_ref, &tagging.form) {
+            tagging.form = *patched_tf;
+        }
     }
 
     let consumes_eq_counter = auto_all && !rt.no_tag && rt.explicit_tag.is_none();
@@ -2126,12 +2143,7 @@ pub(crate) fn finalize_tex_root_program(
         None
     };
 
-    let root = build_root_node(
-        host,
-        &root_eq_st.forward_ref_sites,
-        root_items,
-        need_fwd_patch,
-    );
+    let root = build_root_node(host, root_items, need_fwd_patch);
     LoweredProgram {
         root,
         equation,

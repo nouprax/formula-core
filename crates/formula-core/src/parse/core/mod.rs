@@ -22,9 +22,9 @@ pub(crate) use cursor::{
 pub(crate) use driver::{Host, drive_batch, drive_batch_probes_with_guard, drive_full};
 pub(crate) use dyck::DyckSummary;
 pub(crate) use env::{
-    BindingEnv, BindingValue, ChunkEnvDelta, ColorBinding, CompactReadSet, EnvDeltaMap, EnvEpoch,
-    LabelBinding, MacroBodyPiece, TagFormBinding, UserControlSeqDef, UserEnvDef,
-    tokenize_virtual_atoms,
+    BindingEnv, BindingValue, CapturedTagBindings, ChunkEnvDelta, ColorBinding, CompactReadSet,
+    EnvDeltaMap, EnvEpoch, LabelBinding, MacroBodyPiece, TagFormBinding, UserControlSeqDef,
+    UserEnvDef, tokenize_virtual_atoms,
 };
 pub(crate) use incremental::reparse_incremental;
 pub(crate) use lexer::{LexAtomKind, OpaqueScanFailure, OpaqueScanRule};
