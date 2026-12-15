@@ -1940,29 +1940,41 @@ fn edef_and_xdef_recursively_expand_replacement_tokens_with_budget_and_noexpand(
     };
     let env_base = configure_binding_env_from_render_options(&options).unwrap();
 
+    let options_bg = RenderOptions {
+        style: Style::Display,
+        packages: vec!["begingroup".into()],
+        ..RenderOptions::default()
+    };
+    let env_bg = configure_binding_env_from_render_options(&options_bg).unwrap();
+
     // 1. Exact Codex #4909083616 reproducer: `\baz -> \foo -> x` frozen at `\edef` time!
-    for (formula, expected_equiv) in [
+    for (formula, expected_equiv, use_bg) in [
         (
             r"\def\foo{x}\def\baz{\foo}\edef\quux{\baz}\def\foo{y}\quux",
             "x",
+            false,
         ),
         // Parametrized macro inside `\edef`: `\wrap{\baz} -> [\baz] -> [\foo] -> [x]`
         (
             r"\def\foo{x}\def\baz{\foo}\def\wrap#1{[#1]}\edef\quux{\wrap{\baz}}\def\foo{y}\quux",
             "[x]",
+            false,
         ),
         // `\noexpand\baz` defers expansion of `\baz` until `\quux` call time (`y`)!
         (
             r"\def\foo{x}\def\baz{\foo}\edef\quux{\noexpand\baz}\def\foo{y}\quux",
             "y",
+            false,
         ),
-        // `\xdef` inside brace group freezes multi-level expansion globally:
+        // `\xdef` (in `begingroup`) inside brace group freezes multi-level expansion globally:
         (
             r"\def\foo{x}\def\baz{\foo}{\def\foo{z}\xdef\quux{\baz}}\def\foo{y}\quux",
             "z",
+            true,
         ),
     ] {
-        let mut env1 = env_base.clone();
+        let active_env = if use_bg { &env_bg } else { &env_base };
+        let mut env1 = active_env.clone();
         let prog = parse_batch(formula, &TEX_ELEMENT_REGISTRY, &mut env1, MathLevel::Disp)
             .unwrap_or_else(|e| panic!("{formula} failed: {e:?}"));
         let snap = lay_out_program(prog, font, &options);
@@ -1971,7 +1983,7 @@ fn edef_and_xdef_recursively_expand_replacement_tokens_with_budget_and_noexpand(
         let full = parse_full(
             formula,
             &TEX_ELEMENT_REGISTRY,
-            &env_base,
+            active_env,
             &mut cache,
             MathLevel::Disp,
         );
@@ -4366,4 +4378,209 @@ fn claude_4922732138_linear_opaque_verb_scaling_across_rope_leaves_and_increment
         elapsed.as_secs_f64() < 4.0,
         "opaque \\verb scaling regression: took {elapsed:?}"
     );
+}
+
+#[cfg(feature = "bundled-font")]
+#[test]
+fn claude_4922973976_and_4922974077_tex_edef_xdef_package_gating_and_unexpandable_let_semantics() {
+    let font = &crate::bundled_font();
+    let default_opts = RenderOptions {
+        style: Style::Display,
+        ..RenderOptions::default()
+    };
+    let env_default = configure_binding_env_from_render_options(&default_opts).unwrap();
+
+    let bg_opts = RenderOptions {
+        style: Style::Display,
+        packages: vec!["begingroup".into()],
+        ..RenderOptions::default()
+    };
+    let env_bg = configure_binding_env_from_render_options(&bg_opts).unwrap();
+
+    let base_only_env = configure_binding_env_from_options(&crate::options::options! {
+        "packages" => OptValue::from(vec![OptValue::from("base")])
+    })
+    .unwrap();
+
+    // 1. Package gating (`Claude #4922973976`):
+    // - Without `newcommand` (and without `autoload`), `\edef` and `\providecommand` are undefined.
+    // - Without `begingroup` (even with default packages including `newcommand`), `\xdef` is undefined
+    //   just like `\gdef` and `\global`.
+    // - Removed `\futurelet` is undefined in all configurations.
+    for (formula, env) in [
+        (r"\edef\a{x}\a", &base_only_env),
+        (r"\providecommand{\a}{x}\a", &base_only_env),
+        (r"\xdef\a{x}\a", &env_default),
+        (r"\gdef\a{x}\a", &env_default),
+        (r"\global\def\a{x}\a", &env_default),
+        (r"\futurelet\a\b x", &env_default),
+        (r"\futurelet\a\b x", &env_bg),
+    ] {
+        let mut e = env.clone();
+        let err = parse_batch(formula, &TEX_ELEMENT_REGISTRY, &mut e, MathLevel::Disp)
+            .expect_err(&format!("expected UndefinedControlSequence on {formula}"));
+        assert_eq!(
+            err.0,
+            crate::parse::notice::ErrorId::UNDEFINED_CONTROL_SEQ,
+            "formula={formula}"
+        );
+    }
+
+    // `begingroup.allowGlobal` governs both `\global\edef` and `\xdef`:
+    {
+        let restricted_bg_env = configure_binding_env_from_options(&crate::options::options! {
+            "packages" => OptValue::from(vec![
+                OptValue::from("base"),
+                OptValue::from("newcommand"),
+                OptValue::from("begingroup"),
+            ]),
+            "begingroup" => crate::options::options! {
+                "allowGlobal" => OptValue::from(vec![OptValue::from("def")])
+            }
+        })
+        .unwrap();
+        for formula in [r"\xdef\a{x}\a", r"\global\edef\a{x}\a"] {
+            let mut e = restricted_bg_env.clone();
+            let err = parse_batch(formula, &TEX_ELEMENT_REGISTRY, &mut e, MathLevel::Disp)
+                .expect_err(&format!("expected IllegalGlobal on {formula}"));
+            assert_eq!(err.0, crate::parse::notice::ErrorId::ILLEGAL_GLOBAL);
+        }
+    }
+
+    // 2. TeXbook ch. 20 / `tex.web` `[473]`–`[478]` unexpandable vs expandable `\let` inside `\edef` / `\xdef`
+    //    (`Claude #4922974077`):
+    for (formula, expected_equiv, use_bg) in [
+        // `\let\saved\alpha` binds `\saved` to an unexpandable math-symbol token; `\edef\foo{\saved}`
+        // retains `\saved` verbatim (`cs_token_flag + cur_cs`), so later `\def\saved{y}` takes effect (`y`):
+        (
+            r"\let\saved\alpha\edef\foo{\saved}\def\saved{y}\foo",
+            "y",
+            false,
+        ),
+        (
+            r"{\let\saved\alpha\xdef\foo{\saved}}\def\saved{y}\foo",
+            "y",
+            true,
+        ),
+        (
+            r"{\let\saved\alpha\global\edef\foo{\saved}}\def\saved{y}\foo",
+            "y",
+            true,
+        ),
+        // When `\alpha` (not `\saved`) is redefined, `\foo` expands to `\saved` which remains frozen to `α`:
+        (
+            r"\let\saved\alpha\edef\foo{\saved}\def\alpha{z}\foo+\alpha",
+            r"\alpha+z",
+            false,
+        ),
+        // Implicit character & delimiter tokens via `\let` are likewise unexpandable in TeX:
+        (
+            r"\let\saved=B\edef\foo{\saved}\def\saved{y}\foo",
+            "y",
+            false,
+        ),
+        (
+            r"\let\saved=\langle\edef\foo{\saved}\def\saved{y}\foo",
+            "y",
+            false,
+        ),
+        (
+            r"\let\bgroup={\let\egroup=}\edef\foo{\bgroup x\egroup}\foo",
+            "{x}",
+            false,
+        ),
+        // By contrast, `\let\saved\m` where `\m` IS an expandable user macro makes `\saved` expandable,
+        // so `\edef\foo{\saved}` expands `\saved` to `x` at definition time!
+        (
+            r"\def\m{x}\let\saved\m\edef\foo{\saved}\def\m{w}\def\saved{y}\foo",
+            "x",
+            false,
+        ),
+        // Documented `\providecommand[*]` (in `newcommand`) and `\displaylimits` (in `base`):
+        (
+            r"\providecommand{\sin}{x}\providecommand*{\myfb}[1]{(#1)}\sin+\myfb{z}",
+            r"\sin+(z)",
+            false,
+        ),
+        (
+            r"\sum\nolimits\displaylimits_a^b + \int\displaylimits_a^b + {\textstyle \int\limits\displaylimits_a^b}",
+            r"\sum_a^b + \int\limits_a^b + {\textstyle \int_a^b}",
+            false,
+        ),
+    ] {
+        let env = if use_bg { &env_bg } else { &env_default };
+        let opts = if use_bg { &bg_opts } else { &default_opts };
+
+        let mut e_batch = env.clone();
+        let prog = parse_batch(
+            formula,
+            &TEX_ELEMENT_REGISTRY,
+            &mut e_batch,
+            MathLevel::Disp,
+        )
+        .unwrap_or_else(|e| panic!("{formula} failed: {e:?}"));
+        let batch_snap = lay_out_program_with_env(prog, &e_batch, font, opts);
+
+        let mut cache = ParseCache::new(601);
+        let full = parse_full(
+            formula,
+            &TEX_ELEMENT_REGISTRY,
+            env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(
+            full.first_strict_error().is_none(),
+            "unexpected error on {formula}: {:?}",
+            full.notices
+        );
+        let full_snap =
+            lay_out_program_with_env(full.program.clone(), &full.env_after_recovered, font, opts);
+        assert_eq!(batch_snap, full_snap, "Batch != Full on {formula}");
+
+        let exp_snap = render_latex(expected_equiv, font, opts).unwrap();
+        assert_eq!(
+            strip_all_tape_spans(batch_snap.encode_tape()),
+            strip_all_tape_spans(exp_snap.encode_tape()),
+            "tape mismatch on {formula} vs {expected_equiv}"
+        );
+    }
+
+    // Also verify incremental editing across `\let\saved\alpha\edef\foo{\saved}\def\saved{y}\foo`:
+    {
+        let mut cache = ParseCache::new(602);
+        let src0 = r"\let\saved\alpha\edef\foo{\saved}\def\saved{y}\foo";
+        let p0 = parse_full(
+            src0,
+            &TEX_ELEMENT_REGISTRY,
+            &env_default,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let y_pos = src0.find("{y}").unwrap() as u32 + 1;
+        let p1 = edit_parsed_formula(
+            &p0,
+            y_pos..(y_pos + 1),
+            "w",
+            &TEX_ELEMENT_REGISTRY,
+            &env_default,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let mut cold_cache = ParseCache::new(603);
+        let cold = parse_full(
+            &p1.rope.to_string(),
+            &TEX_ELEMENT_REGISTRY,
+            &env_default,
+            &mut cold_cache,
+            MathLevel::Disp,
+        );
+        assert_eq!(p1.program.root.ir_hash128, cold.program.root.ir_hash128);
+        let s1 = lay_out_program_with_env(p1.program, &p1.env_after_recovered, font, &default_opts);
+        let sw = render_latex("w", font, &default_opts).unwrap();
+        assert_eq!(
+            strip_all_tape_spans(s1.encode_tape()),
+            strip_all_tape_spans(sw.encode_tape())
+        );
+    }
 }

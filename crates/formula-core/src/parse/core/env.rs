@@ -100,6 +100,10 @@ pub(crate) struct UserControlSeqDef {
     pub(crate) def_id: Option<DefId>,
     /// True for `\let\foo=\undefined` tombstones (stops Tier-3 package fallback immediately!).
     pub(crate) is_undefined_tombstone: bool,
+    /// True for unexpandable control-sequence bindings created via alias assignment (e.g. `\let`
+    /// to a built-in element, delimiter, implicit character token, or `\undefined`), as opposed
+    /// to expandable user macros (`tex.web` `[210]`, `[473]`–`[478]`).
+    pub(crate) is_unexpandable_token: bool,
     /// Present for `\let\alias=\builtin_primitive` (`Tier-1` frozen builtin binding).
     pub(crate) frozen_element: Option<ElementId>,
     pub(crate) arity: u8,
@@ -157,9 +161,10 @@ impl UserControlSeqDef {
         param_delimiters: Option<&[Arc<str>]>,
         body: &[MacroBodyPiece],
     ) -> u128 {
-        Self::compute_witness_ext(
+        Self::compute_witness_full(
             name_str,
             tombstone,
+            tombstone || frozen.is_some(),
             frozen,
             arity,
             opt_default,
@@ -180,9 +185,35 @@ impl UserControlSeqDef {
         param_delimiters: Option<&[Arc<str>]>,
         body: &[MacroBodyPiece],
     ) -> u128 {
+        Self::compute_witness_full(
+            name_str,
+            tombstone,
+            tombstone || frozen.is_some(),
+            frozen,
+            arity,
+            opt_default,
+            leading_prefix,
+            param_delimiters,
+            body,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn compute_witness_full(
+        name_str: &str,
+        tombstone: bool,
+        unexpandable_token: bool,
+        frozen: Option<ElementId>,
+        arity: u8,
+        opt_default: Option<&[VirtualAtom]>,
+        leading_prefix: Option<&str>,
+        param_delimiters: Option<&[Arc<str>]>,
+        body: &[MacroBodyPiece],
+    ) -> u128 {
         let mut h = ParseHasher128::new(0x5553_4552_4353_4446);
         h.write_bytes(name_str.as_bytes());
         h.write_u8(u8::from(tombstone));
+        h.write_u8(u8::from(unexpandable_token));
         h.write_u16(frozen.map_or(u16::MAX, |e| e.0));
         h.write_u8(arity);
         match opt_default {
@@ -1098,6 +1129,7 @@ fn binding_values_fast_eq(a: &BindingValue, b: &BindingValue) -> bool {
             Arc::ptr_eq(ca, cb)
                 || (ca.witness_hash128 == cb.witness_hash128
                     && ca.is_undefined_tombstone == cb.is_undefined_tombstone
+                    && ca.is_unexpandable_token == cb.is_unexpandable_token
                     && ca.frozen_element == cb.frozen_element
                     && ca.arity == cb.arity
                     && opt_virtual_atoms_sem_eq(&ca.opt_default, &cb.opt_default)

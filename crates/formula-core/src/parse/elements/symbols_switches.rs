@@ -2577,7 +2577,13 @@ fn classify_dots_lookahead(host: &mut Host<'_, '_>) -> DotsKind {
 
         if matches!(kind, LexAtomKind::ControlWord | LexAtomKind::ControlChar) {
             let mut cs_owned = txt.strip_prefix('\\').unwrap_or(&txt).to_owned();
-            if frozen.is_none() {
+            if let Some(fid) = frozen {
+                if let Some(fspec) = host.registry().element_by_id(fid)
+                    && let Some(TriggerPattern::ControlSeq(orig)) = fspec.triggers.first().copied()
+                {
+                    cs_owned = orig.to_owned();
+                }
+            } else {
                 let sym = host.intern_symbol(&cs_owned);
                 if let Some(BindingValue::ControlSeq(user_def)) =
                     host.resolve_symbol(NamespaceId::CONTROL_SEQ, sym, sp).value
@@ -2602,6 +2608,14 @@ fn classify_dots_lookahead(host: &mut Host<'_, '_>) -> DotsKind {
                                         | LexAtomKind::OpenBrace
                                 ) {
                                     continue;
+                                }
+                                if let Some(fid) = va.frozen_elem
+                                    && let Some(fspec) = host.registry().element_by_id(fid)
+                                    && let Some(TriggerPattern::ControlSeq(orig)) =
+                                        fspec.triggers.first().copied()
+                                {
+                                    cs_owned = orig.to_owned();
+                                    break;
                                 }
                                 let sub_s = va.text.as_str();
                                 if matches!(

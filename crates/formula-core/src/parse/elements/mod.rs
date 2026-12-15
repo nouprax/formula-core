@@ -734,6 +734,7 @@ const OPTS_BEGINGROUP: Defaults = &[(
         Def::List(&[
             Def::Str("let"),
             Def::Str("def"),
+            Def::Str("edef"),
             Def::Str("newcommand"),
             Def::Str("DeclareMathOperator"),
             Def::Str("Newextarrow"),
@@ -1038,42 +1039,56 @@ pub(crate) fn compile_macro_body_pieces(
                     .union(crate::parse::element::BarrierMask::CELL_AMP)
             }
             LexAtomKind::ControlWord | LexAtomKind::ControlChar => {
-                if matches!(txt, r"\\" | r"\cr" | r"\newline") {
-                    shape.barriers = shape
-                        .barriers
-                        .union(crate::parse::element::BarrierMask::ROW_BRK);
-                }
-                if matches!(
-                    txt,
-                    r"\over"
-                        | r"\atop"
-                        | r"\choose"
-                        | r"\above"
-                        | r"\brace"
-                        | r"\brack"
-                        | r"\overwithdelims"
-                        | r"\atopwithdelims"
-                        | r"\abovewithdelims"
-                ) {
-                    shape.barriers = shape
-                        .barriers
-                        .union(crate::parse::element::BarrierMask::OVER_SPLIT);
-                }
-                if matches!(
-                    txt,
-                    r"\def"
-                        | r"\gdef"
-                        | r"\edef"
-                        | r"\xdef"
-                        | r"\newcommand"
-                        | r"\renewcommand"
-                        | r"\providecommand"
-                        | r"\let"
-                        | r"\futurelet"
-                        | r"\begingroup"
-                        | r"\endgroup"
-                ) {
-                    shape.mutates_env = true;
+                if let Some(fid) = va.frozen_elem
+                    && let Some(spec) = TEX_ELEMENT_REGISTRY.element_by_id(fid)
+                {
+                    shape.barriers = shape.barriers.union(spec.algebra.barrier);
+                    if spec.algebra.mutates_env {
+                        shape.mutates_env = true;
+                    }
+                    if spec.algebra.mutates_container_state {
+                        shape.mutates_container_state = true;
+                    }
+                    if spec.algebra.dyck != crate::parse::element::DyckContribution::Neutral {
+                        shape.crossed_dyck = true;
+                    }
+                } else {
+                    if matches!(txt, r"\\" | r"\cr" | r"\newline") {
+                        shape.barriers = shape
+                            .barriers
+                            .union(crate::parse::element::BarrierMask::ROW_BRK);
+                    }
+                    if matches!(
+                        txt,
+                        r"\over"
+                            | r"\atop"
+                            | r"\choose"
+                            | r"\above"
+                            | r"\brace"
+                            | r"\brack"
+                            | r"\overwithdelims"
+                            | r"\atopwithdelims"
+                            | r"\abovewithdelims"
+                    ) {
+                        shape.barriers = shape
+                            .barriers
+                            .union(crate::parse::element::BarrierMask::OVER_SPLIT);
+                    }
+                    if matches!(
+                        txt,
+                        r"\def"
+                            | r"\gdef"
+                            | r"\edef"
+                            | r"\xdef"
+                            | r"\newcommand"
+                            | r"\renewcommand"
+                            | r"\providecommand"
+                            | r"\let"
+                            | r"\begingroup"
+                            | r"\endgroup"
+                    ) {
+                        shape.mutates_env = true;
+                    }
                 }
             }
             LexAtomKind::HashMark => {
@@ -1199,6 +1214,7 @@ fn build_config_user_cs_def(env: &mut BindingEnv, name: &str, def: &OptValue) ->
                     name_sym,
                     def_id: None,
                     is_undefined_tombstone: false,
+                    is_unexpandable_token: false,
                     frozen_element: None,
                     arity: n,
                     opt_default: None,
@@ -1226,6 +1242,7 @@ fn build_config_user_cs_def(env: &mut BindingEnv, name: &str, def: &OptValue) ->
                     name_sym,
                     def_id: None,
                     is_undefined_tombstone: false,
+                    is_unexpandable_token: false,
                     frozen_element: None,
                     arity: n,
                     opt_default,
@@ -1247,6 +1264,7 @@ fn build_config_user_cs_def(env: &mut BindingEnv, name: &str, def: &OptValue) ->
                 name_sym,
                 def_id: None,
                 is_undefined_tombstone: false,
+                is_unexpandable_token: false,
                 frozen_element: None,
                 arity: 0,
                 opt_default: None,

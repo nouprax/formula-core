@@ -289,6 +289,7 @@ pub(crate) static BEGINGROUP_ELEMENTS: &[&ElementSpec] = &[
     &ELEM_BEGINGROUP_RESET,
     &ELEM_BEGINGROUP_SANDBOX,
     &defs::ELEM_GDEF,
+    &defs::ELEM_XDEF,
     &defs::ELEM_GLOBAL,
 ];
 

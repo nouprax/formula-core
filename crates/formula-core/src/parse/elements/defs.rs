@@ -1,5 +1,5 @@
 //! Macro, environment, operator, color, and package-loading definition elements (`\def`, `\gdef`,
-//! `\edef`, `\xdef`, `\global`, `\let`, `\futurelet`, `\newcommand[*]`, `\renewcommand[*]`,
+//! `\edef`, `\xdef`, `\global`, `\let`, `\newcommand[*]`, `\renewcommand[*]`,
 //! `\providecommand[*]`, `\DeclareMathOperator[*]`, `\definecolor`, `\newenvironment`,
 //! `\renewenvironment`, `\require`, `\retry`) (`ElementId` `750..800`).
 
@@ -36,7 +36,6 @@ const ID_EDEF: ElementId = ElementId(752);
 const ID_XDEF: ElementId = ElementId(753);
 const ID_GLOBAL: ElementId = ElementId(754);
 const ID_LET: ElementId = ElementId(755);
-const ID_FUTURELET: ElementId = ElementId(756);
 const ID_NEWCOMMAND: ElementId = ElementId(757);
 const ID_RENEWCOMMAND: ElementId = ElementId(758);
 const ID_PROVIDECOMMAND: ElementId = ElementId(759);
@@ -78,7 +77,6 @@ fn is_global_allowed_for_cmd(host: &mut Host<'_, '_>, cs_bare: &str) -> bool {
     matches!(
         cs_bare,
         "let"
-            | "futurelet"
             | "def"
             | "gdef"
             | "edef"
@@ -126,7 +124,7 @@ fn install_user_cs_and_delim(
     });
 }
 
-/// Reads a direct control sequence token after `\def`, `\gdef`, `\edef`, `\xdef`, `\let`, `\futurelet`.
+/// Reads a direct control sequence token after `\def`, `\gdef`, `\edef`, `\xdef`, or `\let`.
 fn read_direct_cs_name_checked(
     host: &mut Host<'_, '_>,
     caller_display: &str,
@@ -273,6 +271,7 @@ async fn eval_global(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Seman
             .value
             && !user_def.is_undefined_tombstone
             && user_def.frozen_element.is_none()
+            && !user_def.is_unexpandable_token
         {
             if !expand_user_def_inline(host, &next_cs, &user_def) {
                 host.close_node(marker, None);
@@ -359,7 +358,6 @@ fn is_unexpandable_def_command_in_edef(cs: &str) -> bool {
             | "renewcommand"
             | "providecommand"
             | "let"
-            | "futurelet"
             | "global"
             | "DeclareMathOperator"
             | "DeclarePairedDelimiter"
@@ -383,7 +381,9 @@ fn is_unexpandable_def_command_in_edef(cs: &str) -> bool {
 
 /// Recursively expands expandable user macros inside `\edef` / `\xdef` replacement token lists
 /// against definition-time `Host` bindings under `max_macros` & `max_buffer` budgets, while
-/// honoring `\noexpand` and leaving `#1`..`#9` and primitives unexpanded (`Codex #4909083616`).
+/// honoring `\noexpand` and leaving `#1`..`#9` and unexpandable tokens (primitives, built-in
+/// symbols/commands, and `\let` aliases to built-in commands, delimiters, or characters)
+/// unexpanded per The TeXbook, chapter 20 and `tex.web` `[473]`–`[478]`.
 fn expand_edef_raw_atoms(
     host: &mut Host<'_, '_>,
     raw_atoms: Vec<VirtualAtom>,
@@ -446,10 +446,19 @@ fn expand_edef_raw_atoms(
                 && !(kind == LexAtomKind::ControlWord && is_unexpandable_def_command_in_edef(cs))
             {
                 let sym = host.intern_symbol(cs);
+                // Per TeX's `scan_toks(false, true)` (`tex.web` `[473]`–`[478]`, TeXbook ch. 20),
+                // only expandable user macros (`cur_cmd > max_command`) are expanded during
+                // `\edef`/`\xdef`. Unexpandable tokens — including `\let` aliases to built-in
+                // symbols/primitives (`frozen_element.is_some()`) or implicit characters/delimiters
+                // (`is_unexpandable_token`) — are retained verbatim as `cs_token_flag + cur_cs`
+                // (`\saved`), so `\let\saved\alpha\edef\foo{\saved}\def\saved{y}\foo` expands `\foo`
+                // to `\saved` -> `y`, while `\let\saved\alpha\edef\foo{\saved}\def\alpha{z}\foo`
+                // expands `\foo` to `\saved` -> `α` (`Claude #4922973976`, `Claude #4922974077`).
                 if let Some(BindingValue::ControlSeq(user_def)) =
                     host.resolve_symbol(NamespaceId::CONTROL_SEQ, sym, sp).value
                     && !user_def.is_undefined_tombstone
                     && user_def.frozen_element.is_none()
+                    && !user_def.is_unexpandable_token
                 {
                     if !expand_user_def_inline(host, cs, &user_def) {
                         host.unwind_isolated_splice(fence_depth);
@@ -491,6 +500,17 @@ fn eval_def(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<SemanticItem> 
 
     let marker = host.open_node(site.elem_id, RoleTag::ROOT, LexMode::Math);
     let cmd_sp = host.eat_atom(RoleTag::CMD, SemTokClass::BuiltinCommand);
+
+    if site.elem_id == ID_XDEF && !is_global_allowed_for_cmd(host, "edef") {
+        host.emit_strict_error(
+            ErrorId::ILLEGAL_GLOBAL,
+            format!("Invalid use of {cs_display}"),
+            cmd_sp,
+            cmd_sp.end(),
+        );
+        host.close_node(marker, None);
+        return None;
+    }
 
     let Some((cs_name, name_sp)) = read_direct_cs_name_checked(host, &cs_display) else {
         host.close_node(marker, None);
@@ -683,6 +703,7 @@ fn eval_def(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<SemanticItem> 
         name_sym,
         def_id: None,
         is_undefined_tombstone: false,
+        is_unexpandable_token: false,
         frozen_element: None,
         arity: expected_param,
         opt_default: None,
@@ -709,7 +730,7 @@ fn eval_def(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<SemanticItem> 
 }
 
 // ============================================================================
-// 2. `\let` & `\futurelet`
+// 2. `\let`
 // ============================================================================
 
 fn is_delim_only_builtin_cs(cs: &str) -> bool {
@@ -770,6 +791,7 @@ fn build_delim_alias_cs_def(
             name_sym: lhs_sym,
             def_id: None,
             is_undefined_tombstone: false,
+            is_unexpandable_token: true,
             frozen_element: Some(bspec.id),
             arity: 0,
             opt_default: None,
@@ -791,11 +813,14 @@ fn build_delim_alias_cs_def(
         )]
     };
     let (pieces, shape) = compile_macro_body_pieces(&atoms, 0);
-    let witness = UserControlSeqDef::compute_witness(lhs_name, false, None, 0, None, None, &pieces);
+    let witness = UserControlSeqDef::compute_witness_full(
+        lhs_name, false, true, None, 0, None, None, None, &pieces,
+    );
     UserControlSeqDef {
         name_sym: lhs_sym,
         def_id: None,
         is_undefined_tombstone: false,
+        is_unexpandable_token: true,
         frozen_element: None,
         arity: 0,
         opt_default: None,
@@ -873,6 +898,7 @@ fn bind_let_target(
                 name_sym: lhs_sym,
                 def_id: None,
                 is_undefined_tombstone: false,
+                is_unexpandable_token: true,
                 frozen_element: Some(fid),
                 arity: 0,
                 opt_default: None,
@@ -901,9 +927,10 @@ fn bind_let_target(
                 Some(BindingValue::Delimiter(d)) => d,
                 _ => None,
             };
-            let witness = UserControlSeqDef::compute_witness_ext(
+            let witness = UserControlSeqDef::compute_witness_full(
                 lhs_name,
                 existing.is_undefined_tombstone,
+                existing.is_unexpandable_token,
                 existing.frozen_element,
                 existing.arity,
                 existing.opt_default.as_deref(),
@@ -915,6 +942,7 @@ fn bind_let_target(
                 name_sym: lhs_sym,
                 def_id: None,
                 is_undefined_tombstone: existing.is_undefined_tombstone,
+                is_unexpandable_token: existing.is_unexpandable_token,
                 frozen_element: existing.frozen_element,
                 arity: existing.arity,
                 opt_default: existing.opt_default.clone(),
@@ -974,6 +1002,7 @@ fn bind_let_target(
                 name_sym: lhs_sym,
                 def_id: None,
                 is_undefined_tombstone: false,
+                is_unexpandable_token: true,
                 frozen_element: Some(bspec.id),
                 arity: 0,
                 opt_default: None,
@@ -1009,6 +1038,7 @@ fn bind_let_target(
             name_sym: lhs_sym,
             def_id: None,
             is_undefined_tombstone: true,
+            is_unexpandable_token: true,
             frozen_element: None,
             arity: 0,
             opt_default: None,
@@ -1047,11 +1077,14 @@ fn bind_let_target(
         alias_sym: None,
     };
     let (pieces, shape) = compile_macro_body_pieces(&[va], 0);
-    let witness = UserControlSeqDef::compute_witness(lhs_name, false, None, 0, None, None, &pieces);
+    let witness = UserControlSeqDef::compute_witness_full(
+        lhs_name, false, true, None, 0, None, None, None, &pieces,
+    );
     let def = UserControlSeqDef {
         name_sym: lhs_sym,
         def_id: None,
         is_undefined_tombstone: false,
+        is_unexpandable_token: true,
         frozen_element: None,
         arity: 0,
         opt_default: None,
@@ -1125,65 +1158,6 @@ fn eval_let(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<SemanticItem> 
     None
 }
 
-fn eval_futurelet(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<SemanticItem> {
-    let is_global = take_pending_global(host);
-    let cs_display = site.display_name(&ELEM_FUTURELET, host);
-    let marker = host.open_node(ID_FUTURELET, RoleTag::ROOT, LexMode::Math);
-    let cmd_sp = host.eat_atom(RoleTag::CMD, SemTokClass::BuiltinCommand);
-
-    let Some((lhs_name, name_sp)) = read_direct_cs_name_checked(host, &cs_display) else {
-        host.close_node(marker, None);
-        return None;
-    };
-
-    host.skip_comments();
-    let Some(mid_peek) = host.peek_raw_atom(0) else {
-        host.close_node(marker, None);
-        return None;
-    };
-    let mid_va = VirtualAtom {
-        kind: mid_peek.kind,
-        text: CompactAtomText::from_str_slice(mid_peek.text),
-        origin_span: mid_peek.span,
-        frozen_elem: mid_peek.frozen_elem,
-        alias_sym: mid_peek.alias_sym,
-    };
-    let mid_sp = host.eat_raw_atom(RoleTag::ARG_1, SemTokClass::Parameter);
-
-    host.skip_comments();
-    if let Some(peek2) = host.peek_raw_atom(0) {
-        let p_kind = peek2.kind;
-        let p_txt = peek2.text.to_owned();
-        let p_frozen = peek2.frozen_elem;
-        let p_sp = peek2.span;
-        bind_let_target(
-            host,
-            &cs_display,
-            &lhs_name,
-            name_sp,
-            cmd_sp,
-            p_kind,
-            &p_txt,
-            p_frozen,
-            p_sp,
-            is_global,
-        );
-    }
-
-    let byte_len = mid_va.text.as_str().len() as u32;
-    host.close_node(marker, None);
-    host.push_continuation_splice(HostSpliceFrame {
-        atoms: Arc::from([mid_va]),
-        idx: 0,
-        call_span: mid_sp,
-        def_id: None,
-        byte_len,
-        isolated_eof: false,
-        after_eof_atom: None,
-    });
-    None
-}
-
 // ============================================================================
 // 3. `\newcommand[*]`, `\renewcommand[*]`, `\providecommand[*]`, `\DeclareMathOperator[*]`
 // ============================================================================
@@ -1243,6 +1217,7 @@ fn eval_newcommand(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semanti
         name_sym,
         def_id: None,
         is_undefined_tombstone: false,
+        is_unexpandable_token: false,
         frozen_element: None,
         arity,
         opt_default,
@@ -1304,6 +1279,7 @@ fn eval_declare_math_op(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Se
         name_sym,
         def_id: None,
         is_undefined_tombstone: false,
+        is_unexpandable_token: false,
         frozen_element: None,
         arity: 0,
         opt_default: None,
@@ -1609,7 +1585,7 @@ pub(crate) static ELEM_EDEF: ElementSpec = ElementSpec {
 pub(crate) static ELEM_XDEF: ElementSpec = ElementSpec {
     id: ID_XDEF,
     debug_name: "xdef",
-    package: PKG_NEWCOMMAND,
+    package: PKG_BEGINGROUP,
     triggers: &[TriggerPattern::ControlSeq("xdef")],
     active_modes: ModeMask::MATH,
     role: ElementRole::Atom,
@@ -1656,25 +1632,6 @@ pub(crate) static ELEM_LET: ElementSpec = ElementSpec {
     slots: &[SLOT_ARG_0, SLOT_ARG_1],
     doc: ElementDoc::EMPTY,
     dispatch: ElementDispatch::Sync(eval_let),
-    finalize_split: None,
-    lsp: ElementLspHooks::NONE,
-};
-
-pub(crate) static ELEM_FUTURELET: ElementSpec = ElementSpec {
-    id: ID_FUTURELET,
-    debug_name: "futurelet",
-    package: PKG_NEWCOMMAND,
-    triggers: &[TriggerPattern::ControlSeq("futurelet")],
-    active_modes: ModeMask::MATH,
-    role: ElementRole::Atom,
-    algebra: ElementAlgebra {
-        mutates_env: true,
-        peek_lookahead: true,
-        ..ElementAlgebra::PURE_ATOM
-    },
-    slots: &[SLOT_ARG_0, SLOT_ARG_1],
-    doc: ElementDoc::EMPTY,
-    dispatch: ElementDispatch::Sync(eval_futurelet),
     finalize_split: None,
     lsp: ElementLspHooks::NONE,
 };
@@ -1796,9 +1753,7 @@ pub(crate) static ELEM_RENEWENVIRONMENT: ElementSpec = ElementSpec {
 pub(crate) static NEWCOMMAND_ELEMENTS: &[&ElementSpec] = &[
     &ELEM_DEF,
     &ELEM_EDEF,
-    &ELEM_XDEF,
     &ELEM_LET,
-    &ELEM_FUTURELET,
     &ELEM_NEWCOMMAND,
     &ELEM_RENEWCOMMAND,
     &ELEM_PROVIDECOMMAND,
