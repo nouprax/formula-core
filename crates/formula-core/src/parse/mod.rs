@@ -9,6 +9,7 @@
 
 mod core;
 pub(crate) mod element;
+pub(crate) mod elements;
 pub(crate) mod host;
 pub(crate) mod notice;
 pub(crate) mod symbol;
@@ -22,28 +23,18 @@ use crate::semantic::MathLevel;
 
 #[allow(unused_imports)]
 pub(crate) use core::{
-    BindingEnv, BindingValue, ChunkEnvDelta, ColorBinding, CompactAtomText, CompactReadSet,
-    EnvDeltaMap, EnvEpoch, LabelBinding, LexAtomKind, MacroBodyPiece, ParseCache, RopeChunks,
-    TagFormBinding, TextRope, TextSummary, UserControlSeqDef, UserEnvDef, VirtualAtom,
+    BindingEnv, BindingValue, CapturedTagBindings, ChunkEnvDelta, ColorBinding, CompactAtomText,
+    CompactReadSet, EnvDeltaMap, EnvEpoch, LabelBinding, LexAtomKind, MacroBodyPiece, ParseCache,
+    RopeChunks, TagFormBinding, TextRope, TextSummary, UserControlSeqDef, UserEnvDef, VirtualAtom,
+    tokenize_virtual_atoms,
 };
 #[allow(unused_imports)]
 pub(crate) use element::tex_fraction_split_finalizer;
+#[allow(unused_imports)]
 pub(crate) use tree::{LoweredProgram, ParsedFormula};
 
-/// One-shot batch parse (`Sink::Batch`: zero `SyntaxNode` / `SymbolTable` / `Fix` allocations).
-#[inline]
-pub(crate) fn parse_batch(
-    latex: &str,
-    registry: &element::ElementRegistry,
-    env: &mut BindingEnv,
-    math_level: MathLevel,
-) -> Result<LoweredProgram, (notice::ErrorId, String, u32)> {
-    let rope = TextRope::from_str_slice(latex);
-    core::drive_batch(&rope, registry, env, math_level, None)
-}
-
-/// Cold full parse (`Sink::Full`: builds persistent `TextRope`, $B = 32$ `SyntaxChunk` B-trees,
-/// `SymbolTable`, `NodeSemanticIndex`, multi-error `Notice`s, and populates `ParseCache`).
+/// Cold unified parse: builds persistent `TextRope`, $B = 32$ `SyntaxChunk` B-trees,
+/// `SymbolTable`, `NodeSemanticIndex`, multi-error `Notice`s, `LoweredProgram`, and `ParseCache`.
 #[inline]
 pub(crate) fn parse_full(
     latex: &str,

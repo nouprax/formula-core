@@ -51,6 +51,9 @@ impl NodeFlags {
     pub(crate) const HAS_STYLE_WRITE: Self = Self(1 << 9);
     /// Mutates persistent cross-group / cross-formula `BindingEnv` scope stack (`\begingroup`, `\endgroup`).
     pub(crate) const HAS_PERSISTENT_SCOPE: Self = Self(1 << 10);
+    /// Accesses formula-root `GroupExtState` on `groups[0]` (`RootEquationState`, top-level tags/labels).
+    /// Never cleared when an inner isolating container closes (`Claude #4912511893`).
+    pub(crate) const HAS_ROOT_STATE: Self = Self(1 << 11);
 
     /// Flags scoped strictly to an enclosing group/container (`{...}`, `\frac`, `\left..\right`, `\begin..\end`),
     /// cleared on the outer closed `SyntaxNode` once its `GroupFrame` has drained (`Claude #4872751275`).
@@ -58,8 +61,12 @@ impl NodeFlags {
         Self(Self::HAS_CONTAINER_STATE.0 | Self::HAS_GROUP_SPLIT.0 | Self::HAS_STYLE_WRITE.0);
 
     /// Flags that must execute live against `Host` / `BindingEnv` rather than replaying from `ParseCache`.
-    pub(crate) const UNCACHEABLE_FLAGS: Self =
-        Self(Self::HAS_CONTAINER_STATE.0 | Self::HAS_NOTICE.0 | Self::HAS_PERSISTENT_SCOPE.0);
+    pub(crate) const UNCACHEABLE_FLAGS: Self = Self(
+        Self::HAS_CONTAINER_STATE.0
+            | Self::HAS_ROOT_STATE.0
+            | Self::HAS_NOTICE.0
+            | Self::HAS_PERSISTENT_SCOPE.0,
+    );
 
     /// Union of flags that prohibit unascended local window recombination (`§5.2`).
     pub(crate) const IMPURE_SHAPE: Self = Self(
@@ -67,6 +74,7 @@ impl NodeFlags {
             | Self::DELIMITED_ARGS.0
             | Self::HAS_GROUP_SPLIT.0
             | Self::HAS_CONTAINER_STATE.0
+            | Self::HAS_ROOT_STATE.0
             | Self::HAS_PERSISTENT_SCOPE.0,
     );
 
@@ -442,9 +450,9 @@ impl SyntaxChild {
     }
 
     #[inline]
-    pub(crate) fn peak_splice_buffer(&self) -> u32 {
+    pub(crate) fn peak_splice_buffer(&self) -> Option<u32> {
         match self {
-            Self::Token(_) => 0,
+            Self::Token(_) => None,
             Self::Node(n) => n.chunks.summary.peak_splice_buffer,
         }
     }
@@ -458,9 +466,10 @@ pub(crate) struct ChunkSummary {
     pub(crate) scopes_opened: u32,
     /// Total macro/template `push_splice` expansions executed inside this chunk subtree.
     pub(crate) expansions: u32,
-    /// Peak `(active_splice_bytes + bytes_remaining_to_chunk_end)` across all `push_splice` calls
-    /// inside this chunk subtree (`0` when `expansions == 0`). Associative under `(len, exp, peak)`.
-    pub(crate) peak_splice_buffer: u32,
+    /// Peak `(active_splice_bytes + bytes_remaining_to_chunk_end)` across all unbounded outer
+    /// `push_splice` calls inside this chunk subtree (`None` when `expansions == 0` or all
+    /// expansions occurred inside buffer-bounded sub-parsers). Associative under `(len, peak)`.
+    pub(crate) peak_splice_buffer: Option<u32>,
     pub(crate) flags: NodeFlags,
     pub(crate) dyck: DyckSummary,
     pub(crate) barriers_depth0: BarrierMask,
@@ -470,15 +479,14 @@ pub(crate) struct ChunkSummary {
 
 impl ChunkSummary {
     pub(crate) fn combine(&self, rhs: &Self) -> Self {
-        let shifted_left_peak = if self.expansions > 0 {
-            self.peak_splice_buffer.saturating_add(rhs.byte_len)
-        } else {
-            0
-        };
-        let peak_splice_buffer = if rhs.expansions > 0 {
-            shifted_left_peak.max(rhs.peak_splice_buffer)
-        } else {
-            shifted_left_peak
+        let shifted_left_peak = self
+            .peak_splice_buffer
+            .map(|p| p.saturating_add(rhs.byte_len));
+        let peak_splice_buffer = match (shifted_left_peak, rhs.peak_splice_buffer) {
+            (Some(l), Some(r)) => Some(l.max(r)),
+            (Some(l), None) => Some(l),
+            (None, Some(r)) => Some(r),
+            (None, None) => None,
         };
         Self {
             byte_len: self.byte_len.saturating_add(rhs.byte_len),
@@ -540,20 +548,17 @@ impl SyntaxChunk {
         extra_flags: NodeFlags,
     ) -> Arc<Self> {
         let mut exp = 0u32;
-        let mut peak = 0u32;
+        let mut peak: Option<u32> = None;
         for c in &children {
             let clen = c.byte_len();
             let cexp = c.expansions();
-            let shifted = if exp > 0 {
-                peak.saturating_add(clen)
-            } else {
-                0
-            };
+            let shifted = peak.map(|p| p.saturating_add(clen));
             exp = exp.saturating_add(cexp);
-            peak = if cexp > 0 {
-                shifted.max(c.peak_splice_buffer())
-            } else {
-                shifted
+            peak = match (shifted, c.peak_splice_buffer()) {
+                (Some(l), Some(r)) => Some(l.max(r)),
+                (Some(l), None) => Some(l),
+                (None, Some(r)) => Some(r),
+                (None, None) => None,
             };
         }
         Self::from_leaf_children_exact(
@@ -579,7 +584,7 @@ impl SyntaxChunk {
         extra_flags: NodeFlags,
         direct_scopes_opened: u32,
         total_expansions: u32,
-        peak_splice_buffer: u32,
+        peak_splice_buffer: Option<u32>,
     ) -> Arc<Self> {
         let mut h = ParseHasher128::new(0x4348_554E_4B5F_4C46);
         let mut byte_len = 0u32;

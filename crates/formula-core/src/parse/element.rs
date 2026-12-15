@@ -182,6 +182,22 @@ pub(crate) struct TriggerSite {
     pub(crate) alias_sym: Option<SymbolId>,
 }
 
+impl TriggerSite {
+    /// Formats the surface command or character name as written by the user (preserving `\alias` on `\let`).
+    pub(crate) fn display_name(&self, spec: &ElementSpec, host: &Host<'_, '_>) -> String {
+        if let Some(sym) = self.alias_sym {
+            let name = host.resolve_symbol_arc(sym);
+            return format!("\\{name}");
+        }
+        match spec.triggers.get(self.trigger_idx as usize).copied() {
+            Some(TriggerPattern::ControlSeq(cs)) => format!("\\{cs}"),
+            Some(TriggerPattern::Char(ch)) => ch.to_string(),
+            Some(TriggerPattern::Environment(env)) => env.to_owned(),
+            None => format!("\\{}", spec.debug_name),
+        }
+    }
+}
+
 /// Syntax-agnostic Dyck delimiter contribution declared on [`ElementAlgebra`].
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum DyckContribution {
@@ -210,6 +226,8 @@ impl BarrierMask {
     pub(crate) const OF: Self = Self(1 << 3);
     pub(crate) const OVER_SPLIT: Self = Self(1 << 4);
     pub(crate) const INTERTEXT: Self = Self(1 << 5);
+    pub(crate) const END_ENV: Self = Self(1 << 6);
+    pub(crate) const TABLE_HLINE: Self = Self(1 << 7);
 
     #[inline]
     pub(crate) const fn is_empty(self) -> bool {
@@ -631,7 +649,51 @@ pub(crate) type MiddleStyleTransitionFn = fn(
 ) -> Option<SemanticItem>;
 
 pub(crate) type FormatOpaqueErrorFn =
-    fn(OpaqueScanFailure, u32) -> (ErrorId, String, RelSpan, u32, Notice);
+    fn(OpaqueScanFailure, &str, u32) -> (ErrorId, String, RelSpan, u32, Notice);
+
+pub(crate) type FinalizeRootProgramFn = for<'p, 'a, 's> fn(
+    &'p mut Host<'a, 's>,
+    u32,
+    &'p [SemanticItem],
+    crate::stack::Out<LoweredProgram>,
+) -> crate::stack::Frame<'p>;
+
+macro_rules! stacked_root_finalizer {
+    ($async_fn:path) => {{
+        fn __stacked_finalize<'p, 'a, 's>(
+            host: &'p mut $crate::parse::host::Host<'a, 's>,
+            total_len: u32,
+            items: &'p [$crate::semantic::SemanticItem],
+            out: $crate::stack::Out<$crate::parse::tree::LoweredProgram>,
+        ) -> $crate::stack::Frame<'p> {
+            let calls = host.calls();
+            calls.frame(|| async move {
+                out.set($async_fn(host, total_len, items).await);
+            })
+        }
+        __stacked_finalize
+    }};
+}
+#[allow(unused_imports)]
+pub(crate) use stacked_root_finalizer;
+
+/// Action returned by `GrammarHooks::on_named_close` when a `DyckContribution::CloseNamed`
+/// closer is encountered inside a named container.
+#[derive(Clone, Debug)]
+pub(crate) enum NamedCloseAction {
+    /// Normal named closer consumed with its interned symbol, raw trimmed name, and span.
+    Close {
+        actual_sym: SymbolId,
+        actual_name: String,
+        span: RelSpan,
+    },
+    /// Closer expanded a macro / user-environment close splice onto `CoreCursor`; continue parsing.
+    Expanded,
+    /// Closer emitted a syntax/argument error and consumed its malformed tokens; recover/abort.
+    Errored(RelSpan),
+}
+
+pub(crate) type OnNamedCloseFn = fn(&mut Host<'_, '_>, u16, bool) -> NamedCloseAction;
 
 /// Grammar-level leaf builders and diagnostic hooks passed to `parse::core` via [`ElementRegistry`].
 #[derive(Copy, Clone)]
@@ -641,6 +703,7 @@ pub(crate) struct GrammarHooks {
         fn(char, SemAtomClass, SymKind, ScopeStyle, RelSpan) -> SemanticItem,
     pub(crate) build_large_op: fn(Option<char>, Option<char>, SemLimits, RelSpan) -> SemanticItem,
     pub(crate) build_space: fn(SemDim, RelSpan) -> SemanticItem,
+    pub(crate) build_word_space: fn(bool, RelSpan) -> SemanticItem,
     pub(crate) build_style_item: fn(StyleMutation, RelSpan) -> Option<SemanticItem>,
     pub(crate) build_style_seed:
         fn(Option<EmUnit>, Option<PaintToken>, RelSpan) -> Option<SemanticItem>,
@@ -650,24 +713,28 @@ pub(crate) struct GrammarHooks {
     pub(crate) malformed_recovery: fn(&str, RelSpan) -> SemanticItem,
     pub(crate) wrap_brace_group_row: fn(u32, Vec<SemanticItem>) -> Arc<SemanticNode>,
     pub(crate) wrap_root_row: fn(u32, Vec<SemanticItem>) -> Arc<SemanticNode>,
-    pub(crate) build_root_program: fn(Arc<SemanticNode>) -> LoweredProgram,
+    pub(crate) finalize_root_program: FinalizeRootProgramFn,
     pub(crate) extract_root_items: fn(&SemanticNode) -> Option<&[SemanticItem]>,
     pub(crate) format_opaque_error: FormatOpaqueErrorFn,
+    pub(crate) on_named_close: OnNamedCloseFn,
     pub(crate) on_stray_close_brace: fn(&mut Host<'_, '_>, RelSpan),
     pub(crate) on_extra_close_for_arg: fn(&mut Host<'_, '_>, &str, RelSpan),
     pub(crate) on_unhandled_cell_sep: fn(&mut Host<'_, '_>, RelSpan),
     pub(crate) on_undefined_control_seq: fn(&mut Host<'_, '_>, &str, RelSpan),
+    pub(crate) on_wrong_mode_control_seq: fn(&mut Host<'_, '_>, &str, LexMode, RelSpan),
     pub(crate) on_ambiguous_group_split: fn(&mut Host<'_, '_>, &str, RelSpan),
     pub(crate) on_missing_brace_field: fn(&mut Host<'_, '_>, &str, RelSpan),
     pub(crate) on_nesting_budget_exceeded: fn(&mut Host<'_, '_>, RelSpan),
     pub(crate) on_macro_budget_exceeded: fn(&mut Host<'_, '_>, RelSpan),
     pub(crate) on_env_budget_exceeded: fn(&mut Host<'_, '_>, RelSpan),
     pub(crate) on_buffer_budget_exceeded: fn(&mut Host<'_, '_>, RelSpan),
+    pub(crate) on_macro_prefix_mismatch: fn(&mut Host<'_, '_>, &str, RelSpan, u32),
     pub(crate) on_delimited_arg_mismatch: fn(&mut Host<'_, '_>, &str, &str, RelSpan, u32),
     pub(crate) on_missing_macro_arg: fn(&mut Host<'_, '_>, &str, RelSpan, u32),
     pub(crate) on_runaway_macro_arg: fn(&mut Host<'_, '_>, RelSpan, u32),
     pub(crate) on_unclosed_opt_macro_arg: fn(&mut Host<'_, '_>, &str, RelSpan, u32),
     pub(crate) on_extra_close_in_opt_arg: fn(&mut Host<'_, '_>, RelSpan),
+    pub(crate) on_illegal_macro_param: fn(&mut Host<'_, '_>, RelSpan, u32),
 }
 
 impl fmt::Debug for GrammarHooks {
@@ -682,6 +749,7 @@ impl GrammarHooks {
         build_styled_symbol: tex_build_styled_symbol,
         build_large_op: tex_build_large_op,
         build_space: tex_build_space,
+        build_word_space: tex_build_word_space,
         build_style_item: tex_build_style_item,
         build_style_seed: tex_build_style_seed,
         build_middle_style_transition: tex_build_middle_style_transition,
@@ -690,24 +758,28 @@ impl GrammarHooks {
         malformed_recovery: tex_malformed_recovery,
         wrap_brace_group_row: tex_wrap_brace_group_row,
         wrap_root_row: tex_wrap_root_row,
-        build_root_program: tex_build_root_program,
+        finalize_root_program: stacked_root_finalizer!(tex_default_finalize_root_program),
         extract_root_items: tex_extract_root_items,
         format_opaque_error: tex_format_opaque_error,
+        on_named_close: tex_default_on_named_close,
         on_stray_close_brace: tex_on_stray_close_brace,
         on_extra_close_for_arg: tex_on_extra_close_for_arg,
         on_unhandled_cell_sep: tex_on_unhandled_cell_sep,
         on_undefined_control_seq: tex_on_undefined_control_seq,
+        on_wrong_mode_control_seq: tex_on_wrong_mode_control_seq,
         on_ambiguous_group_split: tex_on_ambiguous_group_split,
         on_missing_brace_field: tex_on_missing_brace_field,
         on_nesting_budget_exceeded: tex_on_nesting_budget_exceeded,
         on_macro_budget_exceeded: tex_on_macro_budget_exceeded,
         on_env_budget_exceeded: tex_on_env_budget_exceeded,
         on_buffer_budget_exceeded: tex_on_buffer_budget_exceeded,
+        on_macro_prefix_mismatch: tex_on_macro_prefix_mismatch,
         on_delimited_arg_mismatch: tex_on_delimited_arg_mismatch,
         on_missing_macro_arg: tex_on_missing_macro_arg,
         on_runaway_macro_arg: tex_on_runaway_macro_arg,
         on_unclosed_opt_macro_arg: tex_on_unclosed_opt_macro_arg,
         on_extra_close_in_opt_arg: tex_on_extra_close_in_opt_arg,
+        on_illegal_macro_param: tex_on_illegal_macro_param,
     };
 }
 
@@ -730,6 +802,53 @@ fn font_choice_to_variant(fc: FontChoice) -> Option<Variant> {
     })
 }
 
+pub(crate) fn build_text_mode_sym(ch: char, st_font: FontChoice, sp: RelSpan) -> SemanticItem {
+    if ch == '\u{00A0}' {
+        return SemanticItem {
+            rel_src_start: sp.rel_start,
+            src_len: sp.len,
+            node: Arc::new(SemanticNode::new(
+                sp.len,
+                SemanticKind::WordSpace { breakable: false },
+            )),
+        };
+    }
+    if ch == ' ' {
+        return SemanticItem {
+            rel_src_start: sp.rel_start,
+            src_len: sp.len,
+            node: Arc::new(SemanticNode::new(
+                sp.len,
+                SemanticKind::WordSpace { breakable: true },
+            )),
+        };
+    }
+    let font = if st_font == FontChoice::DefaultMath {
+        FontChoice::Roman
+    } else {
+        st_font
+    };
+    let styled_ch = match font_choice_to_variant(font) {
+        Some(v) if v != Variant::Normal => crate::variants::styled(ch, v),
+        _ => ch,
+    };
+    SemanticItem {
+        rel_src_start: sp.rel_start,
+        src_len: sp.len,
+        node: Arc::new(SemanticNode::new(
+            sp.len,
+            SemanticKind::Sym {
+                raw_ch: ch,
+                styled_ch,
+                font,
+                bold_mode: false,
+                in_text: true,
+                class: SemAtomClass::Ord,
+            },
+        )),
+    }
+}
+
 fn tex_build_styled_symbol(
     ch: char,
     class: SemAtomClass,
@@ -737,6 +856,9 @@ fn tex_build_styled_symbol(
     st: ScopeStyle,
     span: RelSpan,
 ) -> SemanticItem {
+    if st.in_text {
+        return build_text_mode_sym(ch, st.font, span);
+    }
     let var = font_choice_to_variant(st.font);
     let styled_ch = style_math_char(ch, sym_kind, var, st.bold_mode);
     SemanticItem {
@@ -749,35 +871,33 @@ fn tex_build_styled_symbol(
                 styled_ch,
                 font: st.font,
                 bold_mode: st.bold_mode,
-                in_text: st.in_text,
+                in_text: false,
                 class,
             },
         )),
     }
 }
 
+fn tex_build_word_space(breakable: bool, sp: RelSpan) -> SemanticItem {
+    SemanticItem {
+        rel_src_start: sp.rel_start,
+        src_len: sp.len,
+        node: Arc::new(SemanticNode::new(
+            sp.len,
+            SemanticKind::WordSpace { breakable },
+        )),
+    }
+}
+
 fn tex_build_default_char(ch: char, mode: LexMode, st: ScopeStyle, sp: RelSpan) -> SemanticItem {
     if mode == LexMode::Text {
-        let node = Arc::new(SemanticNode::new(
-            sp.len,
-            SemanticKind::Sym {
-                raw_ch: ch,
-                styled_ch: ch,
-                font: if st.font == FontChoice::DefaultMath {
-                    FontChoice::Roman
-                } else {
-                    st.font
-                },
-                bold_mode: st.bold_mode,
-                in_text: true,
-                class: SemAtomClass::Ord,
-            },
-        ));
-        return SemanticItem {
-            rel_src_start: sp.rel_start,
-            src_len: sp.len,
-            node,
-        };
+        if ch == '\u{00A0}' {
+            return tex_build_word_space(false, sp);
+        }
+        if ch == ' ' {
+            return tex_build_word_space(true, sp);
+        }
+        return build_text_mode_sym(ch, st.font, sp);
     }
     let (mapped_ch, ac, sym_kind) = classify_char(ch);
     let sem_cls = match ac {
@@ -1047,12 +1167,52 @@ pub(crate) fn default_tex_tagging_spec() -> TaggingSpec {
     }
 }
 
-fn tex_build_root_program(root: Arc<SemanticNode>) -> LoweredProgram {
+async fn tex_default_finalize_root_program(
+    _host: &mut Host<'_, '_>,
+    total_len: u32,
+    items: &[SemanticItem],
+) -> LoweredProgram {
+    let root = tex_wrap_root_row(total_len, items.to_vec());
     LoweredProgram {
         root,
         equation: None,
         tagging: default_tex_tagging_spec(),
         consumes_eq_counter: false,
+    }
+}
+
+fn tex_default_on_named_close(
+    host: &mut Host<'_, '_>,
+    _kind: u16,
+    _frozen_closer: bool,
+) -> NamedCloseAction {
+    let end_cmd_sp = host.eat_atom(RoleTag::CLOSE, SemTokClass::BuiltinCommand);
+    host.skip_trivia();
+    let mut total_sp = end_cmd_sp;
+    let mut actual_name = String::new();
+    if host
+        .peek_atom(0)
+        .is_some_and(|p| p.kind == crate::parse::core::LexAtomKind::OpenBrace)
+    {
+        let ob = host.eat_atom(RoleTag::OPEN, SemTokClass::Delimiter);
+        total_sp = total_sp.cover(ob);
+        while let Some(p) = host.peek_raw_atom(0) {
+            if p.kind == crate::parse::core::LexAtomKind::CloseBrace {
+                let cb = host.eat_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
+                total_sp = total_sp.cover(cb);
+                break;
+            }
+            actual_name.push_str(p.text);
+            let sp = host.eat_raw_atom(RoleTag::ARG_0, SemTokClass::Environment);
+            total_sp = total_sp.cover(sp);
+        }
+    }
+    let trimmed = actual_name.trim().to_owned();
+    let actual_sym = host.intern_symbol(&trimmed);
+    NamedCloseAction::Close {
+        actual_sym,
+        actual_name: trimmed,
+        span: total_sp,
     }
 }
 
@@ -1065,12 +1225,17 @@ fn tex_extract_root_items(root: &SemanticNode) -> Option<&[SemanticItem]> {
 
 fn tex_format_opaque_error(
     fail: OpaqueScanFailure,
+    caller_display: &str,
     scope_base: u32,
 ) -> (ErrorId, String, RelSpan, u32, Notice) {
     let (id, reason, rel_span, rel_strict_off) = match fail {
         OpaqueScanFailure::MissingDelimiter { at_rel } => (
             ErrorId::MISSING_ARG_FOR,
-            "Missing delimiter for verbatim argument".to_owned(),
+            if caller_display.is_empty() {
+                "Missing delimiter for verbatim argument".to_owned()
+            } else {
+                format!("Missing argument for {caller_display}")
+            },
             RelSpan::new(at_rel, 0),
             at_rel,
         ),
@@ -1081,17 +1246,32 @@ fn tex_format_opaque_error(
             span.rel_start,
         ),
         OpaqueScanFailure::UnterminatedLine { delim, span } => (
-            ErrorId::MISSING_ARG_FOR,
-            format!("Couldn't find closing '{delim}' for verbatim argument"),
+            ErrorId::NO_CLOSING_DELIM,
+            if caller_display.is_empty() {
+                format!("Couldn't find closing '{delim}' for verbatim argument")
+            } else {
+                format!("Can't find closing delimiter for {caller_display}")
+            },
             span,
             span.end(),
         ),
-        OpaqueScanFailure::UnterminatedByte { target, span } => (
-            ErrorId::EXTRA_OPEN_MISSING_CLOSE,
-            format!("Missing closing '{}'", char::from(target)),
-            span,
-            span.end(),
-        ),
+        OpaqueScanFailure::UnterminatedByte { target, span } => {
+            if target == b'}' {
+                (
+                    ErrorId::MISSING_CLOSE_BRACE,
+                    "Missing close brace".to_owned(),
+                    span,
+                    span.end(),
+                )
+            } else {
+                (
+                    ErrorId::EXTRA_OPEN_MISSING_CLOSE,
+                    format!("Missing closing '{}'", char::from(target)),
+                    span,
+                    span.end(),
+                )
+            }
+        }
     };
     let abs_span = rel_span.to_abs(scope_base);
     let abs_off = scope_base.saturating_add(rel_strict_off);
@@ -1112,7 +1292,7 @@ fn tex_format_opaque_error(
 
 fn tex_on_stray_close_brace(host: &mut Host<'_, '_>, span: RelSpan) {
     host.emit_strict_error(
-        ErrorId::EXTRA_CLOSE_LOOKING,
+        ErrorId::EXTRA_CLOSE_MISSING_OPEN,
         "Extra close brace or missing open brace",
         span,
         span.end(),
@@ -1130,6 +1310,24 @@ fn tex_on_undefined_control_seq(host: &mut Host<'_, '_>, cs_name: &str, span: Re
         span,
         span.end(),
     );
+}
+
+fn tex_on_wrong_mode_control_seq(
+    host: &mut Host<'_, '_>,
+    cs_name: &str,
+    mode: LexMode,
+    span: RelSpan,
+) {
+    if mode == LexMode::Text {
+        host.emit_strict_error(
+            ErrorId::MATH_MACRO,
+            format!("\\{cs_name} is only supported in math mode"),
+            span,
+            span.end(),
+        );
+    } else {
+        tex_on_undefined_control_seq(host, cs_name, span);
+    }
 }
 
 fn tex_on_ambiguous_group_split(host: &mut Host<'_, '_>, cs_display: &str, span: RelSpan) {
@@ -1193,6 +1391,13 @@ pub(crate) const BRACE_DELIMITER_DIAG: super::host::DelimiterDiagnostics =
         on_named_mismatch: None,
     };
 
+pub(crate) const ARG_BRACE_DELIMITER_DIAG: super::host::DelimiterDiagnostics =
+    super::host::DelimiterDiagnostics {
+        on_missing_closer: tex_on_missing_arg_brace_closer,
+        on_stray_close_brace: tex_on_stray_brace_in_brace,
+        on_named_mismatch: None,
+    };
+
 fn tex_on_missing_brace_closer(
     host: &mut Host<'_, '_>,
     _expected: super::symbol::GroupOpenTag,
@@ -1201,6 +1406,19 @@ fn tex_on_missing_brace_closer(
     host.emit_strict_error(
         ErrorId::EXTRA_OPEN_MISSING_CLOSE,
         "Extra open brace or missing close brace",
+        span,
+        span.end(),
+    );
+}
+
+fn tex_on_missing_arg_brace_closer(
+    host: &mut Host<'_, '_>,
+    _expected: super::symbol::GroupOpenTag,
+    span: RelSpan,
+) {
+    host.emit_strict_error(
+        ErrorId::MISSING_CLOSE_BRACE,
+        "Missing close brace",
         span,
         span.end(),
     );
@@ -1239,25 +1457,39 @@ fn tex_build_middle_style_transition(
     })
 }
 
-fn tex_on_extra_close_for_arg(host: &mut Host<'_, '_>, caller_name: &str, span: RelSpan) {
+fn tex_on_extra_close_for_arg(host: &mut Host<'_, '_>, _caller_name: &str, span: RelSpan) {
     host.emit_strict_error(
-        ErrorId::EXTRA_CLOSE_LOOKING,
-        format!("Extra close brace while looking for argument of {caller_name}"),
+        ErrorId::EXTRA_CLOSE_MISSING_OPEN,
+        "Extra close brace or missing open brace",
         span,
         span.end(),
+    );
+}
+
+fn tex_on_macro_prefix_mismatch(
+    host: &mut Host<'_, '_>,
+    cs_name: &str,
+    span: RelSpan,
+    strict_off: u32,
+) {
+    host.emit_strict_error(
+        ErrorId::MISMATCH_USE_DEF,
+        format!("Use of \\{cs_name} doesn't match its definition"),
+        span,
+        strict_off,
     );
 }
 
 fn tex_on_delimited_arg_mismatch(
     host: &mut Host<'_, '_>,
     cs_name: &str,
-    delim_str: &str,
+    _delim_str: &str,
     span: RelSpan,
     strict_off: u32,
 ) {
     host.emit_strict_error(
-        ErrorId::MISSING_ARG_FOR,
-        format!("Use of \\{cs_name} doesn't match its definition (missing '{delim_str}')"),
+        ErrorId::RUNAWAY_ARGUMENT,
+        format!("Runaway argument for \\{cs_name}?"),
         span,
         strict_off,
     );
@@ -1279,8 +1511,8 @@ fn tex_on_missing_macro_arg(
 
 fn tex_on_runaway_macro_arg(host: &mut Host<'_, '_>, span: RelSpan, strict_off: u32) {
     host.emit_strict_error(
-        ErrorId::EXTRA_OPEN_MISSING_CLOSE,
-        "Runaway argument? Missing close brace",
+        ErrorId::MISSING_CLOSE_BRACE,
+        "Missing close brace",
         span,
         strict_off,
     );
@@ -1309,19 +1541,28 @@ fn tex_on_extra_close_in_opt_arg(host: &mut Host<'_, '_>, span: RelSpan) {
     );
 }
 
+fn tex_on_illegal_macro_param(host: &mut Host<'_, '_>, span: RelSpan, strict_off: u32) {
+    host.emit_strict_error(
+        ErrorId::ILLEGAL_MACRO_PARAM,
+        "Illegal macro parameter reference",
+        span,
+        strict_off,
+    );
+}
+
 // ============================================================================
 // $O(1)$ Compile-Time Pre-Indexed `ElementRegistry` (`Claude #4872751346`, `INV-3`, `INV-8`)
 // ============================================================================
 
 const PKG_ID_CAP: usize = 64;
-const ELEM_ID_CAP: usize = 1024;
-const CS_BUCKET_CAP: usize = 2048;
+const ELEM_ID_CAP: usize = 4096;
+const CS_BUCKET_CAP: usize = 8192;
 const CS_BUCKET_MASK: usize = CS_BUCKET_CAP - 1;
-const CS_ENTRY_CAP: usize = 2048;
-const CHAR_ENTRY_CAP: usize = 128;
-const ENV_BUCKET_CAP: usize = 256;
+const CS_ENTRY_CAP: usize = 4096;
+const CHAR_ENTRY_CAP: usize = 256;
+const ENV_BUCKET_CAP: usize = 512;
 const ENV_BUCKET_MASK: usize = ENV_BUCKET_CAP - 1;
-const ENV_ENTRY_CAP: usize = 256;
+const ENV_ENTRY_CAP: usize = 512;
 
 fn dummy_sync_cb(_host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<SemanticItem> {
     None
@@ -1406,6 +1647,21 @@ const fn fnv1a_str(s: &str) -> u64 {
     h
 }
 
+#[derive(Copy, Clone)]
+struct NonAsciiCharHead {
+    ch: char,
+    head: u16,
+}
+
+impl NonAsciiCharHead {
+    const EMPTY: Self = Self {
+        ch: '\0',
+        head: u16::MAX,
+    };
+}
+
+const NON_ASCII_CHAR_CAP: usize = 16;
+
 /// Immutable, compile-time pre-indexed registry of [`PackageSpec`]s and [`GrammarHooks`]
 /// passed by reference (`&ElementRegistry`).
 ///
@@ -1420,6 +1676,8 @@ pub(crate) struct ElementRegistry {
     cs_buckets: [StrBucket; CS_BUCKET_CAP],
     cs_entries: [IndexedTrigger; CS_ENTRY_CAP],
     ascii_char_head: [u16; 128],
+    non_ascii_char_heads: [NonAsciiCharHead; NON_ASCII_CHAR_CAP],
+    non_ascii_char_len: usize,
     char_entries: [IndexedTrigger; CHAR_ENTRY_CAP],
     env_buckets: [StrBucket; ENV_BUCKET_CAP],
     env_entries: [IndexedTrigger; ENV_ENTRY_CAP],
@@ -1449,6 +1707,8 @@ impl ElementRegistry {
         let mut cs_entries = [IndexedTrigger::DUMMY; CS_ENTRY_CAP];
         let mut cs_len = 0usize;
         let mut ascii_char_head = [u16::MAX; 128];
+        let mut non_ascii_char_heads = [NonAsciiCharHead::EMPTY; NON_ASCII_CHAR_CAP];
+        let mut non_ascii_char_len = 0usize;
         let mut char_entries = [IndexedTrigger::DUMMY; CHAR_ENTRY_CAP];
         let mut char_len = 0usize;
         let mut env_buckets = [StrBucket::EMPTY; ENV_BUCKET_CAP];
@@ -1499,18 +1759,47 @@ impl ElementRegistry {
                             cs_len += 1;
                         }
                         TriggerPattern::Char(ch) => {
-                            let code = ch as u32;
-                            assert!(code < 128, "Active trigger char must be ASCII (< 128)");
                             assert!(char_len < CHAR_ENTRY_CAP, "CHAR_ENTRY_CAP exceeded");
-                            let prev_head = ascii_char_head[code as usize];
-                            char_entries[char_len] = IndexedTrigger {
-                                pkg: pkg.id,
-                                modes: elem.active_modes,
-                                elem,
-                                trigger_idx: t_idx as u16,
-                                next: prev_head,
-                            };
-                            ascii_char_head[code as usize] = char_len as u16;
+                            let code = ch as u32;
+                            if code < 128 {
+                                let prev_head = ascii_char_head[code as usize];
+                                char_entries[char_len] = IndexedTrigger {
+                                    pkg: pkg.id,
+                                    modes: elem.active_modes,
+                                    elem,
+                                    trigger_idx: t_idx as u16,
+                                    next: prev_head,
+                                };
+                                ascii_char_head[code as usize] = char_len as u16;
+                            } else {
+                                let mut found_idx = non_ascii_char_len;
+                                let mut k = 0usize;
+                                while k < non_ascii_char_len {
+                                    if non_ascii_char_heads[k].ch == ch {
+                                        found_idx = k;
+                                        break;
+                                    }
+                                    k += 1;
+                                }
+                                if found_idx == non_ascii_char_len {
+                                    assert!(
+                                        non_ascii_char_len < NON_ASCII_CHAR_CAP,
+                                        "NON_ASCII_CHAR_CAP exceeded"
+                                    );
+                                    non_ascii_char_heads[found_idx] =
+                                        NonAsciiCharHead { ch, head: u16::MAX };
+                                    non_ascii_char_len += 1;
+                                }
+                                let prev_head = non_ascii_char_heads[found_idx].head;
+                                char_entries[char_len] = IndexedTrigger {
+                                    pkg: pkg.id,
+                                    modes: elem.active_modes,
+                                    elem,
+                                    trigger_idx: t_idx as u16,
+                                    next: prev_head,
+                                };
+                                non_ascii_char_heads[found_idx].head = char_len as u16;
+                            }
                             char_len += 1;
                         }
                         TriggerPattern::Environment(pat) => {
@@ -1556,6 +1845,8 @@ impl ElementRegistry {
             cs_buckets,
             cs_entries,
             ascii_char_head,
+            non_ascii_char_heads,
+            non_ascii_char_len,
             char_entries,
             env_buckets,
             env_entries,
@@ -1672,7 +1963,8 @@ impl ElementRegistry {
         best.map(|(_, pkg)| pkg)
     }
 
-    /// Resolves an active/special ASCII character in **$O(1)$** via direct 128-entry jump table.
+    /// Resolves an active/special character in **$O(1)$** via direct 128-entry ASCII jump table
+    /// plus bounded overflow table for Unicode active characters (such as `’` U+2019 prime).
     #[inline]
     pub(crate) fn resolve_char(
         &self,
@@ -1682,10 +1974,20 @@ impl ElementRegistry {
         active_pkgs: PkgMask,
     ) -> Option<(&'static ElementSpec, u16)> {
         let code = ch as u32;
-        if code >= 128 {
-            return None;
-        }
-        let head = self.ascii_char_head[code as usize];
+        let head = if code < 128 {
+            self.ascii_char_head[code as usize]
+        } else {
+            let mut h = u16::MAX;
+            let mut k = 0usize;
+            while k < self.non_ascii_char_len {
+                if self.non_ascii_char_heads[k].ch == ch {
+                    h = self.non_ascii_char_heads[k].head;
+                    break;
+                }
+                k += 1;
+            }
+            h
+        };
         if head == u16::MAX {
             return None;
         }
@@ -1712,5 +2014,60 @@ impl ElementRegistry {
             slot = (slot + 1) & ENV_BUCKET_MASK;
         };
         Self::resolve_chain(&self.env_entries, head, None, pkg_ranks, active_pkgs)
+    }
+
+    /// Checks in **$O(1)$** whether an inactive autoloadable package defines environment `env_name`.
+    #[inline]
+    pub(crate) fn find_autoload_environment(
+        &self,
+        env_name: &str,
+        autoload_mask: PkgMask,
+        active_pkgs: PkgMask,
+    ) -> Option<PkgId> {
+        if autoload_mask.0 == 0 {
+            return None;
+        }
+        let mut slot = (fnv1a_str(env_name) as usize) & ENV_BUCKET_MASK;
+        let mut cur = loop {
+            let b = &self.env_buckets[slot];
+            if !b.occupied {
+                return None;
+            }
+            if b.key == env_name {
+                break b.head;
+            }
+            slot = (slot + 1) & ENV_BUCKET_MASK;
+        };
+        let mut best: Option<(u16, PkgId)> = None;
+        while cur != u16::MAX {
+            let e = &self.env_entries[cur as usize];
+            if !active_pkgs.contains(e.pkg) && autoload_mask.contains(e.pkg) {
+                let ord = self.pkg_reg_order[e.pkg.0 as usize];
+                if best.is_none_or(|(b_ord, _)| ord <= b_ord) {
+                    best = Some((ord, e.pkg));
+                }
+            }
+            cur = e.next;
+        }
+        best.map(|(_, pkg)| pkg)
+    }
+
+    /// Checks in **$O(1)$** whether `cs_name` is registered in any mode among `eligible_pkgs`
+    /// (used to distinguish wrong-mode commands like `\frac` in `\text{...}` from undefined commands).
+    #[inline]
+    pub(crate) fn has_control_seq_in_any_mode(
+        &self,
+        cs_name: &str,
+        eligible_pkgs: PkgMask,
+    ) -> bool {
+        let mut cur = self.probe_cs_head(cs_name);
+        while cur != u16::MAX {
+            let e = &self.cs_entries[cur as usize];
+            if eligible_pkgs.contains(e.pkg) {
+                return true;
+            }
+            cur = e.next;
+        }
+        false
     }
 }

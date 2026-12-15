@@ -16,13 +16,15 @@ pub(in crate::parse::core) mod sink;
 
 pub(crate) use cache::{ParseCache, ScopeStyle};
 pub(crate) use cursor::{
-    CompactAtomText, LexAtomView, OpaqueScanMatch, ProvenanceBuf, SpliceFrame, VirtualAtom,
+    CompactAtomText, LexAtomView, OpaqueScanMatch, ProvenanceBuf, SpliceFrame, SubBufferCloser,
+    VirtualAtom,
 };
-pub(crate) use driver::{Host, drive_batch, drive_full};
+pub(crate) use driver::{Host, drive_full};
 pub(crate) use dyck::DyckSummary;
 pub(crate) use env::{
-    BindingEnv, BindingValue, ChunkEnvDelta, ColorBinding, CompactReadSet, EnvDeltaMap, EnvEpoch,
-    LabelBinding, MacroBodyPiece, TagFormBinding, UserControlSeqDef, UserEnvDef,
+    BindingEnv, BindingValue, CapturedTagBindings, ChunkEnvDelta, ColorBinding, CompactReadSet,
+    EnvDeltaMap, EnvEpoch, LabelBinding, MacroBodyPiece, TagFormBinding, UserControlSeqDef,
+    UserEnvDef, tokenize_virtual_atoms,
 };
 pub(crate) use incremental::reparse_incremental;
 pub(crate) use lexer::{LexAtomKind, OpaqueScanFailure, OpaqueScanRule};

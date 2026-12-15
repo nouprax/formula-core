@@ -203,325 +203,337 @@ impl AtomScanner {
         Self::scan_str(&cow, mode)
     }
 
-    pub(in crate::parse::core) fn scan_str(src: &str, mode: LexMode) -> Vec<LexAtom> {
+    /// Scans a single [`LexAtom`] starting at byte offset `start_rel` in `src` under `mode`
+    /// in $O(\text{token\_len})$ time (`Claude #4921446839`).
+    pub(in crate::parse::core) fn scan_next_in_str(
+        src: &str,
+        start_rel: u32,
+        mode: LexMode,
+    ) -> Option<LexAtom> {
         let bytes = src.as_bytes();
         let n = bytes.len();
-        let mut out = Vec::with_capacity(n / 2 + 1);
-        let mut i = 0usize;
-
-        while i < n {
-            let start = i;
-            let b = bytes[i];
-
-            match b {
-                b'%' => {
+        let start = start_rel as usize;
+        if start >= n {
+            return None;
+        }
+        let mut i = start;
+        let kind = match bytes[i] {
+            b'%' => {
+                i += 1;
+                while i < n && bytes[i] != b'\n' && bytes[i] != b'\r' {
                     i += 1;
-                    while i < n && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                }
+                if i < n {
+                    if bytes[i] == b'\r' {
                         i += 1;
-                    }
-                    if i < n {
-                        if bytes[i] == b'\r' {
-                            i += 1;
-                            if i < n && bytes[i] == b'\n' {
-                                i += 1;
-                            }
-                        } else if bytes[i] == b'\n' {
+                        if i < n && bytes[i] == b'\n' {
                             i += 1;
                         }
-                    }
-                    out.push(LexAtom {
-                        kind: LexAtomKind::Comment,
-                        rel_start: start as u32,
-                        len: (i - start) as u32,
-                    });
-                }
-                b' ' | b'\t' | b'\r' | b'\n' => {
-                    i += 1;
-                    while i < n && matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
+                    } else if bytes[i] == b'\n' {
                         i += 1;
                     }
-                    out.push(LexAtom {
-                        kind: LexAtomKind::Whitespace,
-                        rel_start: start as u32,
-                        len: (i - start) as u32,
-                    });
                 }
-                b'\\' => {
+                LexAtomKind::Comment
+            }
+            b' ' | b'\t' | b'\r' | b'\n' => {
+                i += 1;
+                while i < n && matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
                     i += 1;
-                    if i >= n {
-                        out.push(LexAtom {
-                            kind: LexAtomKind::ControlWord,
-                            rel_start: start as u32,
-                            len: 1,
-                        });
-                    } else if bytes[i].is_ascii_alphabetic()
-                        || (mode == LexMode::InternalAtLetter && bytes[i] == b'@')
+                }
+                LexAtomKind::Whitespace
+            }
+            b'\\' => {
+                i += 1;
+                if i >= n {
+                    LexAtomKind::ControlWord
+                } else if bytes[i].is_ascii_alphabetic()
+                    || (mode == LexMode::InternalAtLetter && bytes[i] == b'@')
+                {
+                    i += 1;
+                    while i < n
+                        && (bytes[i].is_ascii_alphabetic()
+                            || (mode == LexMode::InternalAtLetter && bytes[i] == b'@'))
                     {
                         i += 1;
-                        while i < n
-                            && (bytes[i].is_ascii_alphabetic()
-                                || (mode == LexMode::InternalAtLetter && bytes[i] == b'@'))
-                        {
-                            i += 1;
-                        }
-                        out.push(LexAtom {
-                            kind: LexAtomKind::ControlWord,
-                            rel_start: start as u32,
-                            len: (i - start) as u32,
-                        });
-                    } else {
-                        let ch_len = utf8_char_len(bytes[i]);
-                        i = (i + ch_len).min(n);
-                        out.push(LexAtom {
-                            kind: LexAtomKind::ControlChar,
-                            rel_start: start as u32,
-                            len: (i - start) as u32,
-                        });
                     }
-                }
-                b'{' => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::OpenBrace,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b'}' => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::CloseBrace,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b'[' => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::OpenBracket,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b']' => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::CloseBracket,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b'^' if mode.recognizes_math_specials() => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::SuperMark,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b'_' if mode.recognizes_math_specials() => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::SubMark,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b'\'' if mode.recognizes_math_specials() => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::PrimeMark,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b'&' => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::CellSep,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b'#' => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::HashMark,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b'~' => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::TildeSpace,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b'$' => {
-                    if i + 1 < n && bytes[i + 1] == b'$' {
-                        i += 2;
-                        out.push(LexAtom {
-                            kind: LexAtomKind::DoubleDollar,
-                            rel_start: start as u32,
-                            len: 2,
-                        });
-                    } else {
-                        i += 1;
-                        out.push(LexAtom {
-                            kind: LexAtomKind::DollarMark,
-                            rel_start: start as u32,
-                            len: 1,
-                        });
-                    }
-                }
-                _ => {
-                    let ch_len = utf8_char_len(b);
+                    LexAtomKind::ControlWord
+                } else {
+                    let ch_len = utf8_char_len(bytes[i]);
                     i = (i + ch_len).min(n);
-                    out.push(LexAtom {
-                        kind: LexAtomKind::CharTok,
-                        rel_start: start as u32,
-                        len: (i - start) as u32,
-                    });
+                    LexAtomKind::ControlChar
                 }
             }
-        }
+            b'{' => {
+                i += 1;
+                LexAtomKind::OpenBrace
+            }
+            b'}' => {
+                i += 1;
+                LexAtomKind::CloseBrace
+            }
+            b'[' => {
+                i += 1;
+                LexAtomKind::OpenBracket
+            }
+            b']' => {
+                i += 1;
+                LexAtomKind::CloseBracket
+            }
+            b'^' if mode.recognizes_math_specials() => {
+                i += 1;
+                LexAtomKind::SuperMark
+            }
+            b'_' if mode.recognizes_math_specials() => {
+                i += 1;
+                LexAtomKind::SubMark
+            }
+            b'\'' if mode.recognizes_math_specials() => {
+                i += 1;
+                LexAtomKind::PrimeMark
+            }
+            b'&' => {
+                i += 1;
+                LexAtomKind::CellSep
+            }
+            b'#' => {
+                i += 1;
+                LexAtomKind::HashMark
+            }
+            b'~' => {
+                i += 1;
+                LexAtomKind::TildeSpace
+            }
+            b'$' => {
+                if i + 1 < n && bytes[i + 1] == b'$' {
+                    i += 2;
+                    LexAtomKind::DoubleDollar
+                } else {
+                    i += 1;
+                    LexAtomKind::DollarMark
+                }
+            }
+            b => {
+                let ch_len = utf8_char_len(b);
+                i = (i + ch_len).min(n);
+                LexAtomKind::CharTok
+            }
+        };
+        Some(LexAtom {
+            kind,
+            rel_start: start_rel,
+            len: (i - start) as u32,
+        })
+    }
 
+    pub(in crate::parse::core) fn scan_str(src: &str, mode: LexMode) -> Vec<LexAtom> {
+        let mut out = Vec::with_capacity(src.len() / 2 + 1);
+        let mut pos = 0u32;
+        while let Some(atom) = Self::scan_next_in_str(src, pos, mode) {
+            pos = atom.rel_start.saturating_add(atom.len);
+            out.push(atom);
+        }
         out
     }
 
-    /// Executes an element-requested opaque raw scan starting at `abs_cursor_byte` in `rope[..limit_end]`.
-    /// Returns `(consumed_rel_span_from_scope_base, payload_rel_span)` or a syntax-agnostic [`OpaqueScanFailure`].
+    /// Executes an element-requested opaque raw scan starting at `abs_cursor_byte` in `rope[..limit_end]`
+    /// by streaming lazily over `TextRope` leaf chunks (`O(\log N + |\text{matched}|)`, zero tail copy,
+    /// `Claude #4922732138`).
+    /// Returns `(consumed_rel_span_from_scope_base, payload_rel_span, starred)` or a syntax-agnostic [`OpaqueScanFailure`].
     pub(in crate::parse::core) fn scan_opaque(
         rope: &TextRope,
         scope_base: u32,
         abs_cursor_byte: u32,
         limit_end: u32,
         rule: OpaqueScanRule,
-    ) -> Result<(RelSpan, RelSpan), OpaqueScanFailure> {
-        let tail = rope.slice_to_cow(abs_cursor_byte..limit_end);
+    ) -> Result<(RelSpan, RelSpan, bool), OpaqueScanFailure> {
+        let total = rope.byte_len();
+        let start = abs_cursor_byte.min(total);
+        let end = limit_end.min(total).max(start);
         let rel_base = abs_cursor_byte.saturating_sub(scope_base);
+        Self::scan_opaque_from_chunks(
+            rope.chunks_in_range(start..end),
+            (end - start) as usize,
+            rel_base,
+            rule,
+        )
+    }
 
+    /// Executes an opaque raw scan directly over an already-materialized contiguous `&str` tail
+    /// starting at `rel_base` in $O(|\text{matched}|)$ with zero allocation (`Claude #4922732138`).
+    #[inline]
+    pub(in crate::parse::core) fn scan_opaque_str(
+        tail: &str,
+        rel_base: u32,
+        rule: OpaqueScanRule,
+    ) -> Result<(RelSpan, RelSpan, bool), OpaqueScanFailure> {
+        Self::scan_opaque_from_chunks(std::iter::once(tail), tail.len(), rel_base, rule)
+    }
+
+    fn scan_opaque_from_chunks<'a, I>(
+        chunks: I,
+        total_len: usize,
+        rel_base: u32,
+        rule: OpaqueScanRule,
+    ) -> Result<(RelSpan, RelSpan, bool), OpaqueScanFailure>
+    where
+        I: Iterator<Item = &'a str>,
+    {
         match rule {
             OpaqueScanRule::VerbDelimiter { allow_star } => {
-                let mut idx = 0usize;
-                if allow_star && tail.as_bytes().first() == Some(&b'*') {
-                    idx += 1;
-                }
-                let rest = &tail[idx..];
-                let Some(delim) = rest.chars().next() else {
-                    return Err(OpaqueScanFailure::MissingDelimiter {
-                        at_rel: rel_base + (idx as u32),
-                    });
-                };
-                if delim == ' ' || delim == '\n' || delim == '\r' || delim == '\t' {
-                    return Err(OpaqueScanFailure::WhitespaceDelimiter {
-                        span: RelSpan::new(rel_base, idx as u32 + delim.len_utf8() as u32),
-                    });
-                }
+                let mut byte_off = 0usize;
+                let mut chars = chunks
+                    .flat_map(str::chars)
+                    .map(|ch| {
+                        let cur = byte_off;
+                        byte_off += ch.len_utf8();
+                        (cur, ch)
+                    })
+                    .peekable();
+
+                let mut starred = false;
+                let (delim, body_start) =
+                    if allow_star && chars.peek().is_some_and(|&(_, ch)| ch == '*') {
+                        chars.next();
+                        if let Some(&(_, second_ch)) = chars.peek()
+                            && !matches!(second_ch, ' ' | '\t' | '\r' | '\n')
+                        {
+                            let (_, d) = chars.next().unwrap();
+                            starred = true;
+                            (d, 1 + d.len_utf8())
+                        } else {
+                            ('*', 1)
+                        }
+                    } else {
+                        while chars
+                            .peek()
+                            .is_some_and(|&(_, ch)| matches!(ch, ' ' | '\t' | '\r' | '\n'))
+                        {
+                            chars.next();
+                        }
+                        let Some((idx, d)) = chars.next() else {
+                            return Err(OpaqueScanFailure::MissingDelimiter {
+                                at_rel: rel_base + (total_len as u32),
+                            });
+                        };
+                        (d, idx + d.len_utf8())
+                    };
+
                 let dlen = delim.len_utf8();
-                let body_start = idx + dlen;
-                let after_open = &tail[body_start..];
-                for (off, ch) in after_open.char_indices() {
+                for (off, ch) in chars {
                     if ch == delim {
-                        let total = (body_start + off + dlen) as u32;
-                        let body_span = RelSpan::new(rel_base + body_start as u32, off as u32);
-                        return Ok((RelSpan::new(rel_base, total), body_span));
+                        let total = (off + dlen) as u32;
+                        let body_span =
+                            RelSpan::new(rel_base + (body_start as u32), (off - body_start) as u32);
+                        return Ok((RelSpan::new(rel_base, total), body_span, starred));
                     }
                     if ch == '\n' || ch == '\r' {
-                        break;
+                        return Err(OpaqueScanFailure::UnterminatedLine {
+                            delim,
+                            span: RelSpan::new(rel_base, off as u32),
+                        });
                     }
                 }
-                let consumed = tail.find(['\n', '\r']).unwrap_or(tail.len()) as u32;
                 Err(OpaqueScanFailure::UnterminatedLine {
                     delim,
-                    span: RelSpan::new(rel_base, consumed),
+                    span: RelSpan::new(rel_base, total_len as u32),
                 })
             }
             OpaqueScanRule::UntilUnescapedByte(target) => {
-                let bytes = tail.as_bytes();
                 let mut i = 0usize;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        i = (i + 2).min(bytes.len());
-                        continue;
+                let mut skip_next = false;
+                for chunk in chunks {
+                    for &b in chunk.as_bytes() {
+                        if skip_next {
+                            skip_next = false;
+                            i += 1;
+                            continue;
+                        }
+                        if b == b'\\' {
+                            skip_next = true;
+                            i += 1;
+                            continue;
+                        }
+                        if b == target {
+                            let body = RelSpan::new(rel_base, i as u32);
+                            let total = RelSpan::new(rel_base, (i + 1) as u32);
+                            return Ok((total, body, false));
+                        }
+                        i += 1;
                     }
-                    if bytes[i] == target {
-                        let body = RelSpan::new(rel_base, i as u32);
-                        let total = RelSpan::new(rel_base, (i + 1) as u32);
-                        return Ok((total, body));
-                    }
-                    i += 1;
                 }
                 Err(OpaqueScanFailure::UnterminatedByte {
                     target,
-                    span: RelSpan::new(rel_base, bytes.len() as u32),
+                    span: RelSpan::new(rel_base, total_len as u32),
                 })
             }
             OpaqueScanRule::BracedRawArg => {
-                let bytes = tail.as_bytes();
-                let mut i = 0usize;
-                while i < bytes.len() {
-                    if bytes[i].is_ascii_whitespace() {
-                        i += 1;
-                    } else if bytes[i] == b'%' {
-                        i += 1;
-                        while i < bytes.len() {
-                            let c = bytes[i];
-                            i += 1;
-                            if c == b'\r' {
-                                if i < bytes.len() && bytes[i] == b'\n' {
-                                    i += 1;
+                let mut byte_off = 0usize;
+                let mut chars = chunks
+                    .flat_map(str::chars)
+                    .map(|ch| {
+                        let cur = byte_off;
+                        byte_off += ch.len_utf8();
+                        (cur, ch)
+                    })
+                    .peekable();
+
+                let mut open_idx = None;
+                while let Some(&(off, ch)) = chars.peek() {
+                    if ch.is_ascii_whitespace() {
+                        chars.next();
+                    } else if ch == '%' {
+                        chars.next();
+                        while let Some((_, c)) = chars.next() {
+                            if c == '\r' {
+                                if chars.peek().is_some_and(|&(_, nc)| nc == '\n') {
+                                    chars.next();
                                 }
                                 break;
                             }
-                            if c == b'\n' {
+                            if c == '\n' {
                                 break;
                             }
                         }
                     } else {
+                        if ch == '{' {
+                            open_idx = Some(off);
+                            chars.next();
+                        }
                         break;
                     }
                 }
-                if i >= bytes.len() || bytes[i] != b'{' {
+                let Some(open_off) = open_idx else {
+                    let at_off = chars.peek().map_or(total_len, |&(off, _)| off);
                     return Err(OpaqueScanFailure::MissingDelimiter {
-                        at_rel: rel_base + (i as u32),
+                        at_rel: rel_base + (at_off as u32),
                     });
-                }
-                let open_idx = i;
+                };
+
                 let mut depth = 1u32;
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        if i + 1 >= bytes.len() {
+                while let Some((off, ch)) = chars.next() {
+                    if ch == '\\' {
+                        if chars.next().is_none() {
                             break;
                         }
-                        let step = utf8_char_len(bytes[i + 1]);
-                        i = (i + 1 + step).min(bytes.len());
                         continue;
                     }
-                    if bytes[i] == b'{' {
+                    if ch == '{' {
                         depth += 1;
-                    } else if bytes[i] == b'}' {
+                    } else if ch == '}' {
                         depth -= 1;
                         if depth == 0 {
                             let body = RelSpan::new(
-                                rel_base + (open_idx as u32) + 1,
-                                (i - open_idx - 1) as u32,
+                                rel_base + (open_off as u32) + 1,
+                                (off - open_off - 1) as u32,
                             );
-                            let total = RelSpan::new(rel_base, (i + 1) as u32);
-                            return Ok((total, body));
+                            let total = RelSpan::new(rel_base, (off + 1) as u32);
+                            return Ok((total, body, false));
                         }
                     }
-                    i += 1;
                 }
                 Err(OpaqueScanFailure::UnterminatedByte {
                     target: b'}',
-                    span: RelSpan::new(
-                        rel_base + (open_idx as u32),
-                        (bytes.len() - open_idx) as u32,
-                    ),
+                    span: RelSpan::new(rel_base + (open_off as u32), (total_len - open_off) as u32),
                 })
             }
         }
