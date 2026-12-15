@@ -2497,6 +2497,182 @@ pub(crate) fn lookup_builtin_delimiter_raw(host: &mut Host<'_, '_>, key: &str) -
 /// Reads a single delimiter token after `\left`, `\middle`, `\right`, `\big`..`\Bigg`, `\*withdelims`.
 /// Note: in MathJax (`GetDelimiter`), user macros defined with `\def\d{(}` expand before delimiter lookup,
 /// whereas `\let\x=\|` resolves via `NamespaceId::DELIMITER`!
+fn read_braced_delimiter_atoms_checked(
+    host: &mut Host<'_, '_>,
+) -> Option<(Vec<VirtualAtom>, RelSpan)> {
+    let open_sp = host.eat_atom(RoleTag::OPEN, SemTokClass::Delimiter);
+    let mut total_sp = open_sp;
+    let mut out = Vec::new();
+    let mut depth = 1u32;
+    while let Some(p) = host.peek_raw_atom(0) {
+        let kind = p.kind;
+        let txt = p.text.to_owned();
+        let frozen = p.frozen_elem;
+        let alias = p.alias_sym;
+        if kind == LexAtomKind::Comment {
+            let _ = host.eat_raw_atom(RoleTag::TRIVIA, SemTokClass::Comment);
+            continue;
+        }
+        if kind == LexAtomKind::OpenBrace {
+            depth += 1;
+        } else if kind == LexAtomKind::CloseBrace {
+            depth -= 1;
+            if depth == 0 {
+                let close_sp = host.eat_raw_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
+                total_sp = total_sp.cover(close_sp);
+                return Some((out, total_sp));
+            }
+        }
+        let sp = host.eat_raw_atom(RoleTag::ARG_0, SemTokClass::Delimiter);
+        total_sp = total_sp.cover(sp);
+        out.push(VirtualAtom {
+            kind,
+            text: CompactAtomText::from_str_slice(&txt),
+            origin_span: sp,
+            frozen_elem: frozen,
+            alias_sym: alias,
+        });
+    }
+    let off = host.last_rel_end();
+    host.emit_strict_error(
+        ErrorId::MISSING_CLOSE_BRACE,
+        "Missing close brace",
+        total_sp,
+        off,
+    );
+    None
+}
+
+fn scan_unbraced_delimiter_token_sync(
+    host: &mut Host<'_, '_>,
+    caller_display: &str,
+    role: RoleTag,
+    err_span_override: Option<RelSpan>,
+) -> Option<(Option<char>, RelSpan)> {
+    loop {
+        host.skip_trivia();
+        let Some(peek) = host.peek_atom(0) else {
+            let off = host.last_rel_end();
+            let sp = err_span_override.unwrap_or_else(|| RelSpan::new(off, 0));
+            host.emit_strict_error(
+                ErrorId::MISSING_OR_UNRECOGNIZED_DELIM,
+                format!("Missing or unrecognized delimiter for {caller_display}"),
+                sp,
+                off,
+            );
+            return None;
+        };
+        let peek_kind = peek.kind;
+        let peek_span = peek.span;
+        let peek_frozen = peek.frozen_elem;
+        let peek_txt = peek.text.to_owned();
+
+        if matches!(
+            peek_kind,
+            LexAtomKind::ControlWord | LexAtomKind::ControlChar
+        ) && peek_frozen.is_none()
+        {
+            let cs = peek_txt.strip_prefix('\\').unwrap_or(&peek_txt);
+            let sym = host.intern_symbol(cs);
+            // 1. Check `NamespaceId::DELIMITER` for an active `\let` delimiter alias (`\let\x=\|`, `\let\x=|`, `\let\x=.`):
+            let delim_lookup = host
+                .resolve_symbol(NamespaceId::DELIMITER, sym, peek_span)
+                .value;
+            if let Some(BindingValue::Delimiter(Some(raw_c))) = delim_lookup {
+                let sp = host.eat_atom(role, SemTokClass::Delimiter);
+                return Some((if raw_c == '\0' { None } else { Some(raw_c) }, sp));
+            }
+            // 2. Otherwise, per `tex.web` `[1160]` (`scan_delimiter` -> `get_x_token`), if `cs` is
+            //    an expandable user macro (`\def\d{(}`, `\newcommand{\d}{\langle}`, `\def\lbrace{[}`),
+            //    expand it inline before rejecting any `Delimiter(None)` tombstone installed by
+            //    `install_user_cs_and_delim` (`Codex #4923195319`, `Claude #4923231399`):
+            if let Some(BindingValue::ControlSeq(user_def)) = host
+                .resolve_symbol(NamespaceId::CONTROL_SEQ, sym, peek_span)
+                .value
+                && !user_def.is_undefined_tombstone
+                && user_def.frozen_element.is_none()
+                && !user_def.is_unexpandable_token
+            {
+                if !expand_user_def_inline(host, cs, &user_def) {
+                    return None;
+                }
+                continue;
+            }
+            // 3. If `delim_lookup` was a `Delimiter(None)` tombstone (an unexpandable non-delimiter
+            //    binding such as `\let\lbrace=\alpha`, `\let\lbrace=x`, or `\let\lbrace=\undefined`),
+            //    reject without restoring any shadowed builtin delimiter:
+            if matches!(delim_lookup, Some(BindingValue::Delimiter(None))) {
+                let sp = host.eat_atom(role, SemTokClass::Delimiter);
+                let off = host.last_rel_end();
+                host.emit_strict_error(
+                    ErrorId::MISSING_OR_UNRECOGNIZED_DELIM,
+                    format!("Missing or unrecognized delimiter for {caller_display}"),
+                    err_span_override.unwrap_or(sp),
+                    off,
+                );
+                return None;
+            }
+        }
+
+        // If `peek_frozen` is present (`\let\x=\lbrace` when frozen), resolve via frozen `ElementSpec`'s primary trigger!
+        let lookup_str = if let Some(fid) = peek_frozen
+            && let Some(fspec) = host.registry().element_by_id(fid)
+            && let Some(crate::parse::element::TriggerPattern::ControlSeq(orig_cs)) =
+                fspec.triggers.first().copied()
+        {
+            format!("\\{orig_cs}")
+        } else {
+            peek_txt
+        };
+
+        let sp = host.eat_atom(role, SemTokClass::Delimiter);
+        let Some(d) = lookup_delimiter_str(host, &lookup_str, sp) else {
+            let off = host.last_rel_end();
+            host.emit_strict_error(
+                ErrorId::MISSING_OR_UNRECOGNIZED_DELIM,
+                format!("Missing or unrecognized delimiter for {caller_display}"),
+                err_span_override.unwrap_or(sp),
+                off,
+            );
+            return None;
+        };
+        return Some((d, sp));
+    }
+}
+
+fn scan_braced_delimiter_atoms_sync(
+    host: &mut Host<'_, '_>,
+    inner_atoms: Vec<VirtualAtom>,
+    brace_sp: RelSpan,
+    caller_display: &str,
+    role: RoleTag,
+) -> Option<(Option<char>, RelSpan)> {
+    let fence = host.enter_isolated_splice(inner_atoms.into(), brace_sp);
+    let parsed = scan_unbraced_delimiter_token_sync(host, caller_display, role, Some(brace_sp));
+    let Some((d, _)) = parsed else {
+        host.unwind_isolated_splice(fence);
+        return None;
+    };
+    host.skip_trivia();
+    let has_trailing = host.peek_atom(0).is_some();
+    host.unwind_isolated_splice(fence);
+    if has_trailing {
+        let off = host.last_rel_end();
+        host.emit_strict_error(
+            ErrorId::MISSING_OR_UNRECOGNIZED_DELIM,
+            format!("Missing or unrecognized delimiter for {caller_display}"),
+            brace_sp,
+            off,
+        );
+        return None;
+    }
+    Some((d, brace_sp))
+}
+
+/// Reads a single delimiter token after `\left`, `\middle`, `\right`, `\big`..`\Bigg`, `\*withdelims`.
+/// Per `tex.web` `[1160]` (`scan_delimiter` -> `get_x_token`) and `amsmath.dtx` (`\bBigg@`),
+/// expandable user macros (`\def\d{(}`) expand before delimiter lookup, while `\let\x=\|`
+/// resolves via `NamespaceId::DELIMITER` and non-delimiter bindings shadow built-in delimiters.
 pub(crate) async fn read_delimiter_token_checked(
     host: &mut Host<'_, '_>,
     caller_display: &str,
@@ -2520,55 +2696,40 @@ pub(crate) async fn read_delimiter_token_checked(
         let peek_frozen = peek.frozen_elem;
         let peek_txt = peek.text.to_owned();
 
-        // `\big{(}` allows `{`..`}` single-token unwrapping (`trim_braces == true`),
-        // whereas `\left{` does NOT (`\left{` is unrecognized delimiter!).
+        // `\big{(}` / `\big{\d}` (`amsmath.dtx` `\bBigg@`) reads a single braced macro argument
+        // and expands any user macro inside it (`trim_braces == true`), whereas `\left{` does NOT.
         if trim_braces && peek_kind == LexAtomKind::OpenBrace {
-            let (raw, sp) =
-                read_raw_arg_text_no_expand(host, caller_display, role, SemTokClass::Delimiter)?;
-            let Some(d) = lookup_delimiter_str(host, &raw, sp) else {
-                let off = host.last_rel_end();
-                host.emit_strict_error(
-                    ErrorId::MISSING_OR_UNRECOGNIZED_DELIM,
-                    format!("Missing or unrecognized delimiter for {caller_display}"),
-                    sp,
-                    off,
-                );
-                return None;
-            };
-            return Some((d, sp));
+            let (inner_atoms, brace_sp) = read_braced_delimiter_atoms_checked(host)?;
+            return scan_braced_delimiter_atoms_sync(
+                host,
+                inner_atoms,
+                brace_sp,
+                caller_display,
+                role,
+            );
         }
 
-        if matches!(
-            peek_kind,
-            LexAtomKind::ControlWord | LexAtomKind::ControlChar
-        ) && peek_frozen.is_none()
+        if trim_braces
+            && matches!(
+                peek_kind,
+                LexAtomKind::ControlWord | LexAtomKind::ControlChar
+            )
+            && peek_frozen.is_none()
         {
             let cs = peek_txt.strip_prefix('\\').unwrap_or(&peek_txt);
             let sym = host.intern_symbol(cs);
-            // Check `NamespaceId::DELIMITER` first (`\let\x=\|` or `\let\x=|`):
-            if let Some(BindingValue::Delimiter(d_opt)) = host
-                .resolve_symbol(NamespaceId::DELIMITER, sym, peek_span)
-                .value
-            {
-                let sp = host.eat_atom(role, SemTokClass::Delimiter);
-                let Some(raw_c) = d_opt else {
-                    let off = host.last_rel_end();
-                    host.emit_strict_error(
-                        ErrorId::MISSING_OR_UNRECOGNIZED_DELIM,
-                        format!("Missing or unrecognized delimiter for {caller_display}"),
-                        sp,
-                        off,
-                    );
-                    return None;
-                };
-                return Some((if raw_c == '\0' { None } else { Some(raw_c) }, sp));
-            }
-            // Otherwise if `cs` is a non-frozen user macro (`\def\d{(}`), expand it!
-            if let Some(BindingValue::ControlSeq(user_def)) = host
-                .resolve_symbol(NamespaceId::CONTROL_SEQ, sym, peek_span)
-                .value
+            let is_let_delim = matches!(
+                host.resolve_symbol(NamespaceId::DELIMITER, sym, peek_span)
+                    .value,
+                Some(BindingValue::Delimiter(Some(_)))
+            );
+            if !is_let_delim
+                && let Some(BindingValue::ControlSeq(user_def)) = host
+                    .resolve_symbol(NamespaceId::CONTROL_SEQ, sym, peek_span)
+                    .value
                 && !user_def.is_undefined_tombstone
                 && user_def.frozen_element.is_none()
+                && !user_def.is_unexpandable_token
             {
                 if !expand_user_def_inline(host, cs, &user_def) {
                     return None;
@@ -2577,55 +2738,49 @@ pub(crate) async fn read_delimiter_token_checked(
             }
         }
 
-        // If `peek_frozen` is present (`\let\x=\lbrace` when frozen), resolve via frozen `ElementSpec`'s primary trigger!
-        let lookup_str = if let Some(fid) = peek_frozen
-            && let Some(fspec) = host.registry().element_by_id(fid)
-            && let Some(crate::parse::element::TriggerPattern::ControlSeq(orig_cs)) =
-                fspec.triggers.first().copied()
-        {
-            format!("\\{orig_cs}")
-        } else {
-            peek_txt
-        };
-
-        let sp = host.eat_atom(role, SemTokClass::Delimiter);
-        let Some(d) = lookup_delimiter_str(host, &lookup_str, sp) else {
-            let off = host.last_rel_end();
-            host.emit_strict_error(
-                ErrorId::MISSING_OR_UNRECOGNIZED_DELIM,
-                format!("Missing or unrecognized delimiter for {caller_display}"),
-                sp,
-                off,
-            );
-            return None;
-        };
-        return Some((d, sp));
+        return scan_unbraced_delimiter_token_sync(host, caller_display, role, None);
     }
 }
 
-/// MathJax `GetDelimiterArg` for `\genfrac`: reads braced or single-token argument; empty `{}` -> `None`.
+/// `amsmath.dtx` `\genfrac` delimiter argument reader: reads braced or single-token argument;
+/// empty `{}` yields `None`, while non-empty arguments expand delimiter macros per `tex.web` `[1160]`.
 pub(crate) async fn read_genfrac_delimiter_arg(
     host: &mut Host<'_, '_>,
     caller_display: &str,
     role: RoleTag,
 ) -> Option<(Option<char>, RelSpan)> {
-    let (raw, sp) =
-        read_raw_arg_text_checked(host, caller_display, role, SemTokClass::Delimiter).await?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Some((None, sp));
+    if !expand_leading_macros_for_arg(host).await {
+        return None;
     }
-    let Some(d) = lookup_delimiter_str(host, trimmed, sp) else {
+    host.skip_trivia();
+    let Some(peek) = host.peek_atom(0) else {
         let off = host.last_rel_end();
         host.emit_strict_error(
-            ErrorId::MISSING_OR_UNRECOGNIZED_DELIM,
-            format!("Missing or unrecognized delimiter for {caller_display}"),
-            sp,
+            ErrorId::MISSING_ARG_FOR,
+            format!("Missing argument for {caller_display}"),
+            RelSpan::new(off, 0),
             off,
         );
         return None;
     };
-    Some((d, sp))
+    if peek.kind == LexAtomKind::CloseBrace {
+        let sp = host.eat_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
+        host.emit_strict_error(
+            ErrorId::EXTRA_CLOSE_MISSING_OPEN,
+            "Extra close brace or missing open brace",
+            sp,
+            sp.end(),
+        );
+        return None;
+    }
+    if peek.kind == LexAtomKind::OpenBrace {
+        let (inner_atoms, brace_sp) = read_braced_delimiter_atoms_checked(host)?;
+        if inner_atoms.iter().all(|a| a.kind.is_trivia()) {
+            return Some((None, brace_sp));
+        }
+        return scan_braced_delimiter_atoms_sync(host, inner_atoms, brace_sp, caller_display, role);
+    }
+    scan_unbraced_delimiter_token_sync(host, caller_display, role, None)
 }
 
 // ── Dimension Parsing & Readers ─────────────────────────────────────────────

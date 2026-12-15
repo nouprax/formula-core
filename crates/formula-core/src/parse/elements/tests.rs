@@ -4584,3 +4584,138 @@ fn claude_4922973976_and_4922974077_tex_edef_xdef_package_gating_and_unexpandabl
         );
     }
 }
+
+#[cfg(feature = "bundled-font")]
+#[test]
+fn codex_4923195319_delimiter_macros_expand_across_left_middle_right_big_and_withdelims_without_restoring_shadowed_builtins()
+ {
+    let font = &crate::bundled_font();
+    let opts = RenderOptions {
+        style: Style::Display,
+        ..RenderOptions::default()
+    };
+    let env = configure_binding_env_from_render_options(&opts).unwrap();
+
+    // 1. Expandable user delimiter macros across `\left`/`\middle`/`\right`, `\big`..`\Bigg`
+    //    (both unbraced `\big\d` and braced `\Big{\d}`), `\*withdelims`, and `\genfrac`
+    //    (`tex.web` `[1160]` `scan_delimiter` + `amsmath.dtx`, `Codex #4923195319`, `Claude #4923231399`):
+    for (formula, expected_equiv) in [
+        (r"\def\d{(}\left\d x\right)", r"\left( x\right)"),
+        (
+            r"\def\dl{\langle}\def\dm{\Vert}\def\dr{\rangle}\left\dl x\middle\dm y\right\dr",
+            r"\left\langle x\middle\Vert y\right\rangle",
+        ),
+        (
+            r"\newcommand{\wrapd}[1]{#1}\left\wrapd{[} x \right\wrapd{]}",
+            r"\left[ x \right]",
+        ),
+        (
+            r"\def\d{(}\def\r{)}\bigl\d x \bigr\r + \Big{\d} + \Bigg\r",
+            r"\bigl( x \bigr) + \Big{(} + \Bigg)",
+        ),
+        (
+            r"\def\d{(}\def\r{)}{a \overwithdelims\d\r b} + {c \atopwithdelims\d . d} + {e \abovewithdelims\d\r 1pt f}",
+            r"{a \overwithdelims() b} + {c \atopwithdelims( . d} + {e \abovewithdelims() 1pt f}",
+        ),
+        (
+            r"\def\d{(}\def\r{)}\genfrac\d{\r}{0pt}{}{a}{b} + \genfrac{}{}{0pt}{}{a}{b}",
+            r"\genfrac{(}{)}{0pt}{}{a}{b} + \genfrac{}{}{0pt}{}{a}{b}",
+        ),
+        (r"\def\lbrace{[}\left\lbrace x\right]", r"\left[ x\right]"),
+    ] {
+        let mut e_batch = env.clone();
+        let prog = parse_batch(
+            formula,
+            &TEX_ELEMENT_REGISTRY,
+            &mut e_batch,
+            MathLevel::Disp,
+        )
+        .unwrap_or_else(|e| panic!("{formula} failed: {e:?}"));
+        let batch_snap = lay_out_program_with_env(prog, &e_batch, font, &opts);
+
+        let mut cache = ParseCache::new(701);
+        let full = parse_full(
+            formula,
+            &TEX_ELEMENT_REGISTRY,
+            &env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(
+            full.first_strict_error().is_none(),
+            "unexpected error on {formula}: {:?}",
+            full.notices
+        );
+        let full_snap =
+            lay_out_program_with_env(full.program.clone(), &full.env_after_recovered, font, &opts);
+        assert_eq!(batch_snap, full_snap, "Batch != Full on {formula}");
+
+        let exp_snap = render_latex(expected_equiv, font, &opts)
+            .unwrap_or_else(|e| panic!("expected_equiv failed on {expected_equiv}: {e:?}"));
+        assert_eq!(
+            strip_all_tape_spans(batch_snap.encode_tape()),
+            strip_all_tape_spans(exp_snap.encode_tape()),
+            "tape mismatch on {formula} vs {expected_equiv}"
+        );
+    }
+
+    // 2. Shadowing a builtin delimiter (`\lbrace`) with a non-delimiter binding (macro expanding
+    //    to non-delimiter, `\let` to non-delimiter builtin/char, or `\let` to `\undefined`) or
+    //    multi-token braced delimiter arguments must report `MissingOrUnrecognizedDelim`:
+    for bad in [
+        r"\def\lbrace{x}\left\lbrace a\right)",
+        r"\let\lbrace=\alpha\left\lbrace a\right)",
+        r"\let\lbrace=x\left\lbrace a\right)",
+        r"\let\lbrace=\undefined\left\lbrace a\right)",
+        r"\def\lbrace{x}\big\lbrace",
+        r"\def\lbrace{x}\big{\lbrace}",
+        r"\big{(a}",
+        r"\genfrac{(b}{)}{0pt}{}{1}{2}",
+        r"\let\lbrace=\undefined{a\overwithdelims\lbrace ) b}",
+    ] {
+        let mut e = env.clone();
+        let err = parse_batch(bad, &TEX_ELEMENT_REGISTRY, &mut e, MathLevel::Disp)
+            .expect_err(&format!("expected MissingOrUnrecognizedDelim on {bad}"));
+        assert_eq!(
+            err.0,
+            crate::parse::notice::ErrorId::MISSING_OR_UNRECOGNIZED_DELIM,
+            "formula={bad}"
+        );
+        assert!(
+            render_latex(bad, font, &opts).is_err(),
+            "expected main render_latex to reject {bad}"
+        );
+    }
+
+    // 3. Incremental edit on `\def\d{(}\left\d x\right)` changing `(` -> `[` and `)` -> `]`:
+    {
+        let mut cache = ParseCache::new(702);
+        let src0 = r"\def\d{(}\left\d x\right)";
+        let p0 = parse_full(
+            src0,
+            &TEX_ELEMENT_REGISTRY,
+            &env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let open_pos = src0.find("{(}").unwrap() as u32 + 1;
+        let p1 = edit_parsed_formula(
+            &p0,
+            open_pos..(open_pos + 1),
+            "[",
+            &TEX_ELEMENT_REGISTRY,
+            &env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let mut cold_cache = ParseCache::new(703);
+        let cold = parse_full(
+            &p1.rope.to_string(),
+            &TEX_ELEMENT_REGISTRY,
+            &env,
+            &mut cold_cache,
+            MathLevel::Disp,
+        );
+        assert_eq!(p1.program.root.ir_hash128, cold.program.root.ir_hash128);
+    }
+}
